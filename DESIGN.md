@@ -1,0 +1,120 @@
+# Envelope: TLS 1.3 from scratch, in Go
+
+HTTP is the letter. TLS is the envelope: it proves who the letter is from
+and lets nobody else read or change it. Envelope builds that envelope by
+hand, a TLS 1.3 client and server written from the RFC, to learn exactly
+what every byte of a handshake does.
+
+The pitch is one test: `curl --cacert ca.pem https://localhost:17701/`
+gets a page back from a server whose every TLS byte, from the first
+ClientHello parse to the last encrypted record, is Envelope's code. Then
+the same works the other way: Envelope's client fetches a page from
+google.com and checks its certificate chain itself.
+
+## What is built by hand, and what is not
+
+| Built by hand | Taken from the Go standard library |
+|---|---|
+| Record framing, reading and writing TLS records | AES, GCM, ChaCha20-Poly1305 |
+| Every handshake message: encode and decode | X25519, P-256, ECDSA, Ed25519, RSA-PSS |
+| The handshake state machine, client and server | SHA-256, SHA-384, HMAC |
+| The transcript hash and the whole key schedule | ML-KEM-768 (for the hybrid level) |
+| Record protection: nonces, inner content type, padding | X.509 *creation* of test certificates |
+| Certificate-chain checks: names, dates, usage, signatures | |
+| HKDF (checked against `crypto/hkdf`) | |
+| Alerts, HelloRetryRequest, KeyUpdate, tickets | |
+
+The protocol is ours. The raw maths is the standard library's, because
+hand-written ciphers leak through timing. A few primitives are also written
+by hand in learning-only code (toy Diffie-Hellman, HKDF, X25519), tested
+against the standard library, and never used on the real path.
+
+No third-party modules. `go.mod` stays empty of requirements.
+
+## Scope
+
+In:
+
+- TLS 1.3 (RFC 8446), client and server.
+- Cipher suite `TLS_AES_128_GCM_SHA256` (the one every TLS 1.3 stack must
+  have); `TLS_AES_256_GCM_SHA384` and `TLS_CHACHA20_POLY1305_SHA256` later,
+  once the key schedule is generic over the hash.
+- Key exchange X25519, then P-256, then the hybrid X25519MLKEM768.
+- Server signatures with ECDSA P-256 and Ed25519; verification of
+  ECDSA, Ed25519 and RSA-PSS (real sites use all three).
+- Mutual TLS (client certificates).
+- Session tickets and PSK resumption, without 0-RTT data.
+
+Out, theory only (written up in the level notes, not coded):
+
+- TLS 1.2 and older: RSA key transport, why it was removed, CBC padding
+  oracles.
+- 0-RTT early data and its replay problem.
+- QUIC and HTTP/3, where TLS runs inside a UDP transport.
+- Encrypted Client Hello.
+
+## Layout
+
+```
+envelope/
+  lab/          L0: toy DH, unauthenticated DH and its MITM, AEAD, signatures
+  record/       L1, L5: record framing; record protection
+  handshake/    L2, L3: handshake messages and extensions
+  keysched/     L4: HKDF, HKDF-Expand-Label, Derive-Secret, transcript
+  certs/        L6, L7: test CA, chain checks
+  tls13/        L6+: Conn, client and server state machines
+  cmd/envelope  the CLI: lab, sniff, serve, get, proxy, bench
+  testdata/     RFC 8448 traces, captured ClientHellos, fuzz corpora
+  docs/levels/  one note per level: the idea, the bytes, the quiz
+```
+
+## How we know it is right
+
+Agreement with itself proves nothing, so every level is checked against
+something outside Envelope:
+
+1. **RFC 8448** prints a complete TLS 1.3 handshake with every secret and
+   key. The key schedule must reproduce it byte for byte.
+2. **Go's `crypto/tls`** runs in the same test process: Envelope's client
+   against its server and the other way round.
+3. **OpenSSL 4.1** (`openssl s_server`, `s_client`) and **curl** must
+   complete handshakes with Envelope and exchange data.
+4. **Wireshark** decrypts Envelope's traffic with the `SSLKEYLOGFILE` that
+   Envelope writes. If the key schedule is off by one byte, it cannot.
+5. **Fuzzing** (`go test -fuzz`) on every parser, seeded with real captured
+   ClientHellos.
+
+## Levels
+
+| # | Level | What it shows |
+|---|---|---|
+| 0 | Crypto lab | DH with p = 23, then with 2048 bits; a MITM on unauthenticated DH and a signature stopping it; AES-GCM tamper and nonce-reuse failures |
+| 1 | Record layer | The 5-byte header, content types, the 2^14 limit; read raw records from `openssl s_client` |
+| 2 | `envelope sniff` | Decode real ClientHellos (SNI, versions, groups, key shares, signature algorithms) from curl, OpenSSL, Go and a browser; a JA4 fingerprint |
+| 3 | Key exchange | X25519 and ServerHello; a hand-written X25519 checked against `crypto/ecdh` |
+| 4 | Key schedule | Hand-written HKDF, the transcript hash, every RFC 8448 secret, `SSLKEYLOGFILE` |
+| 5 | Record protection | Per-record nonces, the inner content type, padding; decrypt OpenSSL's encrypted handshake |
+| 6 | Server, end to end | Test CA and leaf, Certificate, CertificateVerify, Finished; curl gets a page |
+| 7 | Client, end to end | Connect to real sites; check the chain by hand against the system roots and compare with `x509.Verify`; mutual TLS |
+| 8 | Attack lab | Tampered, replayed and reordered records; skipped handshake messages (real state-machine CVEs); downgrade sentinels; forward secrecy; fuzzing |
+| 9 | Robustness | Alerts, HelloRetryRequest, KeyUpdate, close_notify, timeouts |
+| 10 | Post-quantum hybrid | X25519MLKEM768 with `crypto/mlkem`, interop with OpenSSL 4.1, which offers it by default |
+| 11 | Resumption | NewSessionTicket, PSK binders, measured handshake savings |
+| 12 | Termination | Envelope in front of a plain-HTTP backend (Ferrum or a Python server): decrypt, show the plaintext a WAF sees, add X-Forwarded-For, forward in clear or re-encrypt (bridging) |
+| 13 | Numbers | Handshakes per second against throughput; pprof of where the CPU goes; buffer reuse and escape analysis; against `crypto/tls` and `openssl s_server` |
+
+Each level: a short spec in its note, the code, tests against the outside
+checks above, and an entry in `PROGRESS.md` with what was built and a quiz.
+
+## Conventions
+
+- Ports: `17700` to `17799`, listed in `RUNNING.md`. Tests use random
+  loopback ports.
+- Code comments are short and only say why. The teaching lives in
+  `docs/levels/`.
+- Commits are authored `Vasant18 <vasantspujar018@gmail.com>`, unsigned,
+  set in the repository's local git config. Pushes go to
+  `github.com/Vasant18/envelope` as the Vasant18 account.
+- Constant-time comparisons for every MAC and Finished check
+  (`crypto/subtle`, `hmac.Equal`).
+- Secrets never go to logs, except to an `SSLKEYLOGFILE` the user asked for.
