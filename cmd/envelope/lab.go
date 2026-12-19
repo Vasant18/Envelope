@@ -8,7 +8,7 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/Vasant18/envelope/lab"
+	"github.com/Vasant18/Envelope/lab"
 )
 
 func runLab(args []string) error {

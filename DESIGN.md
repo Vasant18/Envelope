@@ -56,7 +56,7 @@ Out, theory only (written up in the level notes, not coded):
 ## Layout
 
 ```
-envelope/
+Envelope/
   lab/          L0: toy DH, unauthenticated DH and its MITM, AEAD, signatures
   record/       L1, L5: record framing; record protection
   handshake/    L2, L3: handshake messages and extensions
@@ -112,9 +112,8 @@ checks above, and an entry in `PROGRESS.md` with what was built and a quiz.
   loopback ports.
 - Code comments are short and only say why. The teaching lives in
   `docs/levels/`.
-- Commits are authored `Vasant18 <vasantspujar018@gmail.com>`, unsigned,
-  set in the repository's local git config. Pushes go to
-  `github.com/Vasant18/envelope` as the Vasant18 account.
+- Commits are authored and signed as Vasant18. Pushes go to
+  `github.com/Vasant18/Envelope` as the Vasant18 account.
 - Constant-time comparisons for every MAC and Finished check
   (`crypto/subtle`, `hmac.Equal`).
 - Secrets never go to logs, except to an `SSLKEYLOGFILE` the user asked for.

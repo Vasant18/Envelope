@@ -13,3 +13,5 @@ and curves come from Go's standard library. No third-party modules.
 go test ./...
 go run ./cmd/envelope lab
 ```
+
+MIT licensed, see [LICENSE](LICENSE).
