@@ -18,7 +18,7 @@ google.com and checks its certificate chain itself.
 | Record framing, reading and writing TLS records | AES, GCM |
 | Every handshake message: encode and decode | X25519, P-256, ECDSA, Ed25519, RSA-PSS |
 | The handshake state machine, client and server | SHA-256, SHA-384, HMAC |
-| The transcript hash and the whole key schedule | ML-KEM-768 (for the hybrid level) |
+| The transcript hash and the whole key schedule | ML-KEM-768 (for the hybrid key exchange) |
 | Record protection: nonces, inner content type, padding | X.509 *creation* of test certificates |
 | Certificate-chain checks: names, dates, usage, signatures | |
 | HKDF (checked against `crypto/hkdf`) | |
@@ -49,7 +49,7 @@ In:
 - Mutual TLS (client certificates).
 - Session tickets and PSK resumption, without 0-RTT data.
 
-Out, theory only (written up in the level notes, not coded):
+Out, theory only (written up in the notes, not coded):
 
 - TLS 1.2 and older: RSA key transport, why it was removed, CBC padding
   oracles.
@@ -61,24 +61,24 @@ Out, theory only (written up in the level notes, not coded):
 
 ```
 Envelope/
-  lab/          L0: toy DH, unauthenticated DH and its MITM, AEAD, signatures
-  record/       L1, L5: record framing, handshake-message reassembly; record protection
-  aead/         L5: the cipher of a suite, from a traffic key
-  chacha20poly1305/  L5: RFC 8439, by hand
-  handshake/    L2, L3: handshake messages and extensions, fingerprints
-  keysched/     L4: HKDF, HKDF-Expand-Label, Derive-Secret, transcript, key log
-  certs/        L6, L7: test CA, chain checks
-  tls13/        L6+: Conn, client and server state machines
+  lab/          toy DH, unauthenticated DH and its MITM, AEAD, signatures, X25519 by hand
+  record/       record framing, handshake-message reassembly, record protection
+  aead/         the cipher of a suite, from a traffic key
+  chacha20poly1305/  RFC 8439, by hand
+  handshake/    handshake messages and extensions, fingerprints
+  keysched/     HKDF, HKDF-Expand-Label, Derive-Secret, transcript, key log
+  certs/        test CA, chain checks
+  tls13/        negotiation, key exchange, client and server state machines
   cmd/envelope  the CLI: lab, sniff, serve, get, proxy, bench
   scripts/      end-to-end runs against OpenSSL and curl
   internal/     rfc8448: the RFC's handshake as test data
   testdata/     RFC 5869 vectors, captured handshakes, fuzz corpora
-  docs/levels/  one note per level: the idea and the bytes
+  docs/         one note per part: the idea and the bytes
 ```
 
 ## How we know it is right
 
-Agreement with itself proves nothing, so every level is checked against
+Agreement with itself proves nothing, so every part is checked against
 something outside Envelope:
 
 1. **RFC 8448** prints a complete TLS 1.3 handshake with every secret and
@@ -92,34 +92,36 @@ something outside Envelope:
 5. **Fuzzing** (`go test -fuzz`) on every parser, seeded with real captured
    ClientHellos.
 
-## Levels
+## Parts
 
-| # | Level | What it shows |
-|---|---|---|
-| 0 | Crypto lab | DH with p = 23, then with 2048 bits; a MITM on unauthenticated DH and a signature stopping it; AES-GCM tamper and nonce-reuse failures |
-| 1 | Record layer | The 5-byte header, content types, the 2^14 limit, handshake-message reassembly; `envelope tap` prints the records of real OpenSSL and curl connections |
-| 2 | `envelope sniff` | Decode real ClientHellos (SNI, versions, groups, key shares, signature algorithms) from curl, OpenSSL, Go and a browser; a JA4 fingerprint |
-| 3 | Key exchange | X25519 and P-256 key shares, the ServerHello and the client's checks on it, HelloRetryRequest and downgrade markers parsed; a hand-written X25519 checked against `crypto/ecdh` |
-| 4 | Key schedule | Hand-written HKDF, the transcript hash, every RFC 8448 secret, `SSLKEYLOGFILE`; all three TLS 1.3 suites, checked against Go's and OpenSSL's key logs |
-| 5 | Record protection | Per-record nonces, the inner content type, padding, key-update limits; hand-written ChaCha20-Poly1305; `envelope decrypt` reads captured OpenSSL and Go conversations back with a key log |
-| 6 | Server, end to end | Test CA and leaf, Certificate, CertificateVerify, Finished; curl gets a page |
-| 7 | Client, end to end | Connect to real sites; check the chain by hand against the system roots and compare with `x509.Verify`; mutual TLS |
-| 8 | Attack lab | Tampered, replayed and reordered records; skipped handshake messages (real state-machine CVEs); downgrade sentinels; forward secrecy; fuzzing |
-| 9 | Robustness | Alerts, HelloRetryRequest, KeyUpdate, close_notify, timeouts |
-| 10 | Post-quantum hybrid | X25519MLKEM768 with `crypto/mlkem`, interop with OpenSSL 4.1, which offers it by default |
-| 11 | Resumption | NewSessionTicket, PSK binders, measured handshake savings |
-| 12 | Termination | Envelope in front of a plain-HTTP backend (Ferrum or a Python server): decrypt, show the plaintext a WAF sees, add X-Forwarded-For, forward in clear or re-encrypt (bridging) |
-| 13 | Numbers | Handshakes per second against throughput; pprof of where the CPU goes; buffer reuse and escape analysis; against `crypto/tls` and `openssl s_server` |
+| Part | What it shows |
+|---|---|
+| Crypto lab | DH with p = 23, then with 2048 bits; a MITM on unauthenticated DH and a signature stopping it; AES-GCM tamper and nonce-reuse failures |
+| Record layer | The 5-byte header, content types, the 2^14 limit, handshake-message reassembly; `envelope tap` prints the records of real OpenSSL and curl connections |
+| `envelope sniff` | Decode real ClientHellos (SNI, versions, groups, key shares, signature algorithms) from curl, OpenSSL, Go and a browser; a JA4 fingerprint |
+| Key exchange | X25519 and P-256 key shares, the ServerHello and the client's checks on it, HelloRetryRequest and downgrade markers parsed; a hand-written X25519 checked against `crypto/ecdh` |
+| Key schedule | Hand-written HKDF, the transcript hash, every RFC 8448 secret, `SSLKEYLOGFILE`; all three TLS 1.3 suites, checked against Go's and OpenSSL's key logs |
+| Record protection | Per-record nonces, the inner content type, padding, key-update limits; hand-written ChaCha20-Poly1305; `envelope decrypt` reads captured OpenSSL and Go conversations back with a key log |
+| Server, end to end | Test CA and leaf, Certificate, CertificateVerify, Finished; curl gets a page |
+| Client, end to end | Connect to real sites; check the chain by hand against the system roots and compare with `x509.Verify`; mutual TLS |
+| Attack lab | Tampered, replayed and reordered records; skipped handshake messages (real state-machine CVEs); downgrade sentinels; forward secrecy; fuzzing |
+| Robustness | Alerts, HelloRetryRequest, KeyUpdate, close_notify, timeouts |
+| Post-quantum hybrid | X25519MLKEM768 with `crypto/mlkem`, interop with OpenSSL 4.1, which offers it by default |
+| Resumption | NewSessionTicket, PSK binders, measured handshake savings |
+| Termination | Envelope in front of a plain-HTTP backend (Ferrum or a Python server): decrypt, show the plaintext a WAF sees, add X-Forwarded-For, forward in clear or re-encrypt (bridging) |
+| Numbers | Handshakes per second against throughput; pprof of where the CPU goes; buffer reuse and escape analysis; against `crypto/tls` and `openssl s_server` |
 
-Each level: a short spec in its note, the code, tests against the outside
-checks above, and an entry in `PROGRESS.md` with what was built.
+Each part: a short note, the code, tests against the outside checks above,
+and an entry in `PROGRESS.md` with what was built.
 
 ## Conventions
 
 - Ports: `17700` to `17799`, listed in `RUNNING.md`. Tests use random
   loopback ports.
 - Code comments are short and only say why. The teaching lives in
-  `docs/levels/`.
+  `docs/`.
+- Notes, comments and commit messages name the thing, never a number: "the key
+  schedule", not an index into the list of parts.
 - Commits are authored and signed as Vasant18. Pushes go to
   `github.com/Vasant18/Envelope` as the Vasant18 account.
 - Constant-time comparisons for every MAC and Finished check
