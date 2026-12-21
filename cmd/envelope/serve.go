@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -33,6 +34,8 @@ func runServe(args []string) error {
 	groups := fs.String("groups", "x25519,p256", "key exchange groups in order of preference")
 	padBlock := fs.Int("padblock", 0, "pad every record to a multiple of this many bytes (0: no padding)")
 	timeout := fs.Duration("timeout", 10*time.Second, "how long a client may take to finish the handshake")
+	clientCA := fs.String("clientca", "", "PEM file of the CAs client certificates are checked against (mutual TLS)")
+	clientAuth := fs.String("clientauth", "", "ask clients for a certificate: request or require (needs -clientca)")
 	keylog := fs.String("keylog", os.Getenv("SSLKEYLOGFILE"), "append the traffic secrets to this file, in the format Wireshark reads (default: $SSLKEYLOGFILE)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -50,6 +53,37 @@ func runServe(args []string) error {
 	}
 	if cfg.Groups, err = parseGroups(*groups); err != nil {
 		return err
+	}
+	switch *clientAuth {
+	case "":
+		if *clientCA != "" {
+			return errors.New("-clientca needs -clientauth request or require")
+		}
+	case "request", "require":
+		if *clientCA == "" {
+			return errors.New("-clientauth needs -clientca, the CAs to check client certificates against")
+		}
+		pem, err := os.ReadFile(*clientCA)
+		if err != nil {
+			return err
+		}
+		ders, err := certs.ParseCertificates(pem)
+		if err != nil {
+			return err
+		}
+		for _, der := range ders {
+			c, err := x509.ParseCertificate(der)
+			if err != nil {
+				return err
+			}
+			cfg.ClientRoots = append(cfg.ClientRoots, c)
+		}
+		cfg.ClientAuth = tls13.RequestClientCert
+		if *clientAuth == "require" {
+			cfg.ClientAuth = tls13.RequireClientCert
+		}
+	default:
+		return fmt.Errorf("unknown -clientauth %q (want request or require)", *clientAuth)
 	}
 	if *keylog != "" {
 		log, closer, err := keysched.OpenKeyLog(*keylog)
@@ -152,9 +186,13 @@ func serveTLS(ln net.Listener, cfg *tls13.ServerConfig, log io.Writer, handshake
 			}
 			raw.SetDeadline(time.Time{})
 			st := c.ConnectionState()
-			logf("%s  TLS 1.3  %s  %s  %s  server_name=%q  alpn=%q", raw.RemoteAddr(),
+			who := ""
+			if len(st.PeerCertificates) > 0 {
+				who = fmt.Sprintf("  client=%q", st.PeerCertificates[0].Subject.CommonName)
+			}
+			logf("%s  TLS 1.3  %s  %s  %s  server_name=%q  alpn=%q%s", raw.RemoteAddr(),
 				handshake.CipherSuiteName(st.CipherSuite), handshake.GroupName(st.Group),
-				handshake.SignatureSchemeName(st.SignatureScheme), st.ServerName, st.ALPN)
+				handshake.SignatureSchemeName(st.SignatureScheme), st.ServerName, st.ALPN, who)
 			select {
 			case ready.conns <- c:
 			case <-ready.done:
@@ -209,6 +247,9 @@ func handler() http.Handler {
 			fmt.Fprintf(w, "server_name          %q\n", st.ServerName)
 			fmt.Fprintf(w, "application protocol %q\n", st.ALPN)
 			fmt.Fprintf(w, "client random        %x\n", st.ClientRandom)
+			if len(st.PeerCertificates) > 0 {
+				fmt.Fprintf(w, "client certificate   %q, issued by %q\n", st.PeerCertificates[0].Subject.CommonName, st.PeerCertificates[0].Issuer.CommonName)
+			}
 		}
 		fmt.Fprintf(w, "\nrequest              %s %s %s\n", r.Method, r.URL.RequestURI(), r.Proto)
 		fmt.Fprintf(w, "\nTry /big?n=1000000 for a download of that many bytes, or POST to /echo.\n")
