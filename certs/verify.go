@@ -189,7 +189,13 @@ func (v *verifier) search(path []*x509.Certificate) []*x509.Certificate {
 		}
 		v.spent++
 		if err := parent.CheckSignature(cur.SignatureAlgorithm, cur.RawTBSCertificate, cur.Signature); err != nil {
-			v.note(len(path), refuse(BadSignature, "%s is not signed by %s: %v", name(cur), name(parent), err))
+			if trusted {
+				// A root with the right name but the wrong key is a different
+				// authority that happens to share a name: not trusted.
+				v.note(len(path), refuse(UnknownAuthority, "%s claims %s as its issuer but is not signed by the trusted one: %v", name(cur), name(parent), err))
+			} else {
+				v.note(len(path), refuse(BadSignature, "%s is not signed by %s: %v", name(cur), name(parent), err))
+			}
 			return nil
 		}
 		if err := v.checkIssuer(parent, len(path)-1); err != nil {

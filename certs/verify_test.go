@@ -527,3 +527,16 @@ func TestATangledChainIsStoppedByTheBudget(t *testing.T) {
 		t.Error("more certificates than the limit were accepted")
 	}
 }
+
+func TestARootWithTheRightNameAndAnotherKeyIsAnUnknownAuthority(t *testing.T) {
+	p := simplePKI(t, nil)
+	// An impostor root: the same subject name, a different key.
+	k := newKey(t)
+	impostor := issue(t, &x509.Certificate{Subject: pkix.Name{CommonName: "Root"}, NotBefore: now.AddDate(-5, 0, 0), NotAfter: now.AddDate(5, 0, 0),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign, MaxPathLen: -1}, k, nil, k)
+	_, err := VerifyChain(ders(p.leaf, p.inter), VerifyOptions{Roots: []*x509.Certificate{impostor}, DNSName: "example.test", Now: now, Usage: x509.ExtKeyUsageServerAuth})
+	var ve *VerifyError
+	if !errors.As(err, &ve) || ve.Kind != UnknownAuthority {
+		t.Errorf("%v", err)
+	}
+}
