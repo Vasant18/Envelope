@@ -1,23 +1,23 @@
 # Progress
 
-| # | Level | Status | Note |
-|---|---|---|---|
-| 0 | Crypto lab | done | [L0](docs/levels/L0-crypto-lab.md) |
-| 1 | Record layer | done | [L1](docs/levels/L1-record-layer.md) |
-| 2 | `envelope sniff` | done | [L2](docs/levels/L2-client-hello.md) |
-| 3 | Key exchange | done | [L3](docs/levels/L3-key-exchange.md) |
-| 4 | Key schedule | done | [L4](docs/levels/L4-key-schedule.md) |
-| 5 | Record protection | done | [L5](docs/levels/L5-record-protection.md) |
-| 6 | Server, end to end | next | |
-| 7 | Client, end to end | | |
-| 8 | Attack lab | | |
-| 9 | Robustness | | |
-| 10 | Post-quantum hybrid | | |
-| 11 | Resumption | | |
-| 12 | Termination | | |
-| 13 | Numbers | | |
+| Part | Status | Note |
+|---|---|---|
+| Crypto lab | done | [crypto-lab](docs/crypto-lab.md) |
+| Record layer | done | [record-layer](docs/record-layer.md) |
+| ClientHello and `envelope sniff` | done | [client-hello](docs/client-hello.md) |
+| Key exchange | done | [key-exchange](docs/key-exchange.md) |
+| Key schedule | done | [key-schedule](docs/key-schedule.md) |
+| Record protection | done | [record-protection](docs/record-protection.md) |
+| Server, end to end | next | |
+| Client, end to end | planned | |
+| Attack lab | planned | |
+| Robustness | planned | |
+| Post-quantum hybrid | planned | |
+| Resumption | planned | |
+| Termination in front of a backend | planned | |
+| Performance numbers | planned | |
 
-## L0: Crypto lab
+## Crypto lab
 
 Built `lab/`:
 
@@ -35,7 +35,7 @@ Checked: the chat's worked example (A = 8, B = 19, S = 2); the group 14
 constant is a safe prime; 2048-bit and X25519 agreement; every one of 368
 flipped bits refused; nonce reuse recovers the second plaintext.
 
-## L1: Record layer
+## Record layer
 
 Built `record/`:
 
@@ -73,7 +73,7 @@ Checked:
   in TLS 1.3 the sizes of the protected records give away which handshake
   message each is.
 
-## L2: ClientHello and `envelope sniff`
+## ClientHello and `envelope sniff`
 
 Built `handshake/`:
 
@@ -111,7 +111,7 @@ Checked:
   makes their ClientHello about 1.5 KB against 311 bytes for the macOS system
   curl; that curl still offers TLS 1.0, RC4 and 3DES.
 
-## L3: Key exchange
+## Key exchange
 
 Built:
 
@@ -148,7 +148,7 @@ Checked:
 - `FuzzParseServerHello` and `FuzzNegotiate`;
 - 25 planted bugs, all caught (one needed a new test).
 
-## L4: Key schedule
+## Key schedule
 
 Built `keysched/`:
 
@@ -185,7 +185,7 @@ Checked:
 - finding: `crypto/hkdf.Expand` in Go 1.27.4 panics on a negative length
   instead of returning an error.
 
-## L5: Record protection
+## Record protection
 
 Built:
 
