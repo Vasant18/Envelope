@@ -118,7 +118,7 @@ func TestClientReplaysRFC8448(t *testing.T) {
 		InsecureSkipVerify: true,
 		Now:                func() time.Time { return time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC) },
 		KeyLog:             newLog(&keylog),
-		preset:             &Client{Hello: hello, suites: hello.CipherSuites, group: handshake.GroupX25519, priv: priv, raw: tr.ClientHello, log: newLog(&keylog)},
+		preset:             presetClient(hello, handshake.GroupX25519, priv, tr.ClientHello, newLog(&keylog)),
 	}
 	a, b := net.Pipe()
 	a.SetDeadline(time.Now().Add(10 * time.Second))

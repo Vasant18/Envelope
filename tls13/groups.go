@@ -28,12 +28,6 @@ var curves = map[uint16]ecdh.Curve{
 	handshake.GroupSecp256r1: ecdh.P256(),
 }
 
-// Supports reports whether the group can be negotiated.
-func Supports(group uint16) bool {
-	_, ok := curves[group]
-	return ok
-}
-
 func contains[T comparable](list []T, v T) bool {
 	for _, x := range list {
 		if x == v {

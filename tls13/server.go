@@ -25,7 +25,7 @@ const (
 // ServerConfig is what a server will negotiate, in order of preference.
 type ServerConfig struct {
 	CipherSuites []uint16 // default: AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305
-	Groups       []uint16 // default: x25519, P-256
+	Groups       []uint16 // default: X25519MLKEM768, SecP256r1MLKEM768, x25519, P-256
 
 	// Identity is the certificate chain and key the server presents. A
 	// full handshake needs it; Negotiate and ServeKeyExchange do not.
@@ -81,7 +81,7 @@ func (c *ServerConfig) withDefaults() *ServerConfig {
 		out.CipherSuites = []uint16{TLSAES128GCMSHA256, TLSAES256GCMSHA384, TLSCHACHA20POLY1305SHA256}
 	}
 	if len(out.Groups) == 0 {
-		out.Groups = []uint16{handshake.GroupX25519, handshake.GroupSecp256r1}
+		out.Groups = []uint16{handshake.GroupX25519MLKEM768, handshake.GroupSecp256r1MLKEM768, handshake.GroupX25519, handshake.GroupSecp256r1}
 	}
 	return &out
 }
@@ -185,11 +185,7 @@ func Negotiate(ch *handshake.ClientHello, cfg *ServerConfig) (*Negotiated, error
 	if _, err := io.ReadFull(random, serverRandom[:]); err != nil {
 		return nil, err
 	}
-	priv, err := generate(group, random)
-	if err != nil {
-		return nil, err
-	}
-	secret, err := agree(group, priv, clientShare)
+	serverShare, secret, err := newServerShare(group, clientShare, random)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +195,7 @@ func Negotiate(ch *handshake.ClientHello, cfg *ServerConfig) (*Negotiated, error
 		SessionID:     append([]byte(nil), ch.SessionID...),
 		CipherSuite:   suite,
 		Extensions: []handshake.Extension{
-			handshake.ServerKeyShareExtension(group, priv.PublicKey().Bytes()),
+			handshake.ServerKeyShareExtension(group, serverShare),
 			handshake.SelectedVersionExtension(handshake.VersionTLS13),
 		},
 	}
@@ -221,7 +217,7 @@ func Negotiate(ch *handshake.ClientHello, cfg *ServerConfig) (*Negotiated, error
 		ALPN:         alpn,
 		Signature:    sigScheme,
 		ClientShare:  clientShare,
-		ServerShare:  priv.PublicKey().Bytes(),
+		ServerShare:  serverShare,
 		SharedSecret: secret,
 	}, nil
 }

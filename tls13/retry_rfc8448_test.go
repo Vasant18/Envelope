@@ -125,8 +125,8 @@ func TestKeyScheduleAfterAHelloRetryRequestMatchesRFC8448(t *testing.T) {
 	check("the server's schedule", keys)
 
 	// The client's way: a client that has been through the request.
-	cl := &Client{Hello: ch2, suites: ch2.CipherSuites, group: handshake.GroupSecp256r1, priv: priv, raw: tr.ClientHello2,
-		retried: true, firstRaw: tr.ClientHello1, hrrRaw: tr.HelloRetryRequest, hrrSuite: hrr.CipherSuite}
+	cl := presetClient(ch2, handshake.GroupSecp256r1, priv, tr.ClientHello2, nil)
+	cl.retried, cl.firstRaw, cl.hrrRaw, cl.hrrSuite = true, tr.ClientHello1, tr.HelloRetryRequest, hrr.CipherSuite
 	kx, err := cl.ProcessServerHello(sh)
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +149,7 @@ func TestKeyScheduleAfterAHelloRetryRequestMatchesRFC8448(t *testing.T) {
 func TestClientAnswersTheRFC8448Request(t *testing.T) {
 	tr, ch1, ch2, hrr, _ := hrrTrace(t)
 	priv, _ := curves[handshake.GroupX25519].NewPrivateKey(tr.ClientX25519Private)
-	first := &Client{Hello: ch1, suites: ch1.CipherSuites, group: handshake.GroupX25519, priv: priv, raw: tr.ClientHello1}
+	first := presetClient(ch1, handshake.GroupX25519, priv, tr.ClientHello1, nil)
 	second, err := first.Retry(hrr)
 	if err != nil {
 		t.Fatal(err)

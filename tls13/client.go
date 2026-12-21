@@ -1,12 +1,12 @@
 package tls13
 
 import (
-	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/Vasant18/Envelope/certs"
@@ -20,7 +20,8 @@ type ClientConfig struct {
 	ServerName   string
 	ALPN         []string
 	CipherSuites []uint16 // default: AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305
-	Groups       []uint16 // default: x25519; a key share is sent for the first
+	Groups       []uint16 // default: X25519MLKEM768, x25519; key shares are sent for the first Shares of them
+	Shares       int      // how many of the leading Groups get a key share; default: 2 if the first is a hybrid, else 1
 
 	// KeyLog, if set, receives the traffic secrets, in the format Wireshark
 	// reads.
@@ -58,10 +59,13 @@ type Client struct {
 	Hello *handshake.ClientHello
 
 	suites []uint16
-	group  uint16
-	priv   *ecdh.PrivateKey
 	raw    []byte // the ClientHello message as sent
 	log    *keysched.KeyLog
+
+	// The groups a key share was sent for, and for each the function that
+	// turns the server's share into the shared secret.
+	sent   []uint16
+	finish map[uint16]func(serverShare []byte) ([]byte, error)
 
 	// After a HelloRetryRequest: the first ClientHello and the request, as
 	// sent and received, which the transcript starts from, and the suite the
@@ -83,16 +87,32 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	}
 	groups := cfg.Groups
 	if len(groups) == 0 {
-		groups = []uint16{handshake.GroupX25519}
+		groups = []uint16{handshake.GroupX25519MLKEM768, handshake.GroupX25519}
 	}
 	for _, g := range groups {
 		if !Supports(g) {
 			return nil, fmt.Errorf("tls13: group %s is not implemented", handshake.GroupName(g))
 		}
 	}
-	priv, err := generate(groups[0], nil)
-	if err != nil {
-		return nil, err
+	shares := cfg.Shares
+	if shares <= 0 {
+		shares = 1
+		if IsHybrid(groups[0]) && len(groups) > 1 {
+			shares = 2
+		}
+	}
+	shares = min(shares, len(groups))
+	var sent []uint16
+	var keyShares []handshake.KeyShare
+	finish := map[uint16]func([]byte) ([]byte, error){}
+	for _, g := range groups[:shares] {
+		share, fin, err := newClientShare(g, nil)
+		if err != nil {
+			return nil, err
+		}
+		sent = append(sent, g)
+		keyShares = append(keyShares, handshake.KeyShare{Group: g, Data: share})
+		finish[g] = fin
 	}
 
 	ch := &handshake.ClientHello{
@@ -119,8 +139,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if len(cfg.ALPN) > 0 {
 		ch.Extensions = append(ch.Extensions, handshake.ALPNExtension(cfg.ALPN...))
 	}
-	ch.Extensions = append(ch.Extensions,
-		handshake.KeyShareExtension(handshake.KeyShare{Group: groups[0], Data: priv.PublicKey().Bytes()}))
+	ch.Extensions = append(ch.Extensions, handshake.KeyShareExtension(keyShares...))
 
 	body, err := ch.Marshal()
 	if err != nil {
@@ -134,7 +153,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{Hello: hello, suites: suites, group: groups[0], priv: priv, raw: msg.Raw, log: cfg.KeyLog}, nil
+	return &Client{Hello: hello, suites: suites, sent: sent, finish: finish, raw: msg.Raw, log: cfg.KeyLog}, nil
 }
 
 // KeyExchange is what the client learns from a ServerHello it accepts.
@@ -201,10 +220,11 @@ func (c *Client) ProcessServerHello(sh *handshake.ServerHello) (*KeyExchange, er
 	if sh.KeyShare == nil {
 		return nil, fault(record.MissingExtension, "no key_share in the ServerHello")
 	}
-	if sh.KeyShare.Group != c.group {
-		return nil, fault(record.IllegalParameter, "key share for %s, but the share sent was for %s", handshake.GroupName(sh.KeyShare.Group), handshake.GroupName(c.group))
+	finish, ok := c.finish[sh.KeyShare.Group]
+	if !ok {
+		return nil, fault(record.IllegalParameter, "key share for %s, but shares were sent only for %s", handshake.GroupName(sh.KeyShare.Group), groupNames(c.sent))
 	}
-	secret, err := agree(c.group, c.priv, sh.KeyShare.Data)
+	secret, err := finish(sh.KeyShare.Data)
 	if err != nil {
 		return nil, err
 	}
@@ -237,8 +257,8 @@ func (c *Client) ProcessServerHello(sh *handshake.ServerHello) (*KeyExchange, er
 	}
 	return &KeyExchange{
 		Suite:        sh.CipherSuite,
-		Group:        c.group,
-		ClientShare:  c.priv.PublicKey().Bytes(),
+		Group:        sh.KeyShare.Group,
+		ClientShare:  c.shareFor(sh.KeyShare.Group),
 		ServerShare:  sh.KeyShare.Data,
 		SharedSecret: secret,
 		Keys:         keys,
@@ -277,20 +297,23 @@ func (c *Client) Retry(hrr *handshake.ServerHello) (*Client, error) {
 		}
 	}
 
-	group, priv := c.group, c.priv
+	// With a new group the second hello carries one share, for it; with only
+	// a cookie the shares stay as they were.
+	sent, finish, keyShares := c.sent, c.finish, c.Hello.KeyShares
 	if hrr.Has(handshake.ExtKeyShare) {
 		g := hrr.SelectedGroup
 		if !contains(c.Hello.SupportedGroups, g) || !Supports(g) {
 			return nil, fault(record.IllegalParameter, "the server asks for %s, which was not offered", handshake.GroupName(g))
 		}
-		if g == c.group {
+		if contains(c.sent, g) {
 			return nil, fault(record.IllegalParameter, "the server asks for %s, which the first ClientHello already carried", handshake.GroupName(g))
 		}
-		var err error
-		if priv, err = generate(g, nil); err != nil {
+		share, fin, err := newClientShare(g, nil)
+		if err != nil {
 			return nil, err
 		}
-		group = g
+		sent, finish = []uint16{g}, map[uint16]func([]byte) ([]byte, error){g: fin}
+		keyShares = []handshake.KeyShare{{Group: g, Data: share}}
 	} else if len(hrr.Cookie) == 0 {
 		return nil, fault(record.IllegalParameter, "a HelloRetryRequest that changes nothing")
 	}
@@ -301,7 +324,7 @@ func (c *Client) Retry(hrr *handshake.ServerHello) (*Client, error) {
 	for _, e := range c.Hello.Extensions {
 		switch e.Type {
 		case handshake.ExtKeyShare:
-			second.Extensions = append(second.Extensions, handshake.KeyShareExtension(handshake.KeyShare{Group: group, Data: priv.PublicKey().Bytes()}))
+			second.Extensions = append(second.Extensions, handshake.KeyShareExtension(keyShares...))
 		default:
 			second.Extensions = append(second.Extensions, e)
 		}
@@ -326,7 +349,25 @@ func (c *Client) Retry(hrr *handshake.ServerHello) (*Client, error) {
 		return nil, err
 	}
 	return &Client{
-		Hello: hello, suites: c.suites, group: group, priv: priv, raw: msg.Raw, log: c.log,
+		Hello: hello, suites: c.suites, sent: sent, finish: finish, raw: msg.Raw, log: c.log,
 		retried: true, firstRaw: c.raw, hrrRaw: hrrMsg.Raw, hrrSuite: hrr.CipherSuite,
 	}, nil
+}
+
+// shareFor returns the client's share that was sent for a group.
+func (c *Client) shareFor(group uint16) []byte {
+	for _, ks := range c.Hello.KeyShares {
+		if ks.Group == group {
+			return ks.Data
+		}
+	}
+	return nil
+}
+
+func groupNames(groups []uint16) string {
+	var names []string
+	for _, g := range groups {
+		names = append(names, handshake.GroupName(g))
+	}
+	return strings.Join(names, ", ")
 }

@@ -2,6 +2,7 @@ package tls13
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/x509"
 	"errors"
 	"io"
@@ -287,4 +288,14 @@ func pipeConns(t *testing.T) (net.Conn, net.Conn) {
 	b.SetDeadline(deadline)
 	t.Cleanup(func() { a.Close(); b.Close() })
 	return a, b
+}
+
+// presetClient is a client whose hello and one key are given, so that a
+// recorded handshake can be replayed through it.
+func presetClient(hello *handshake.ClientHello, group uint16, priv *ecdh.PrivateKey, raw []byte, log *keysched.KeyLog) *Client {
+	return &Client{
+		Hello: hello, suites: hello.CipherSuites, raw: raw, log: log,
+		sent:   []uint16{group},
+		finish: map[uint16]func([]byte) ([]byte, error){group: func(serverShare []byte) ([]byte, error) { return agree(group, priv, serverShare) }},
+	}
 }

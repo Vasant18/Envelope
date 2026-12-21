@@ -135,29 +135,35 @@ func TestClientAndServerAgreeOnTheSecret(t *testing.T) {
 }
 
 // The secret the real code derives is the one the hand-written ladder derives
-// from the same private key and the peer's share.
+// from the same private key and the peer's share. The server's private key is
+// given, through the config's source of randomness, so the ladder can be run
+// on it.
 func TestSecretMatchesTheHandWrittenX25519(t *testing.T) {
-	client, err := NewClient(ClientConfig{})
+	client, err := NewClient(ClientConfig{Groups: []uint16{handshake.GroupX25519}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	neg, err := Negotiate(client.Hello, &ServerConfig{})
+	serverPrivate := bytes.Repeat([]byte{0x42}, 32)
+	random := append(bytes.Repeat([]byte{7}, 32), serverPrivate...) // the ServerHello random, then the key
+	neg, err := Negotiate(client.Hello, &ServerConfig{Groups: []uint16{handshake.GroupX25519}, Rand: bytes.NewReader(random)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.ProcessServerHello(neg.Hello); err != nil {
-		t.Fatal(err)
-	}
-	byHand, err := lab.X25519(client.priv.Bytes(), neg.ServerShare)
+	byHand, err := lab.X25519(serverPrivate, neg.ClientShare)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(byHand, neg.SharedSecret) {
 		t.Errorf("hand-written X25519 gives %x, crypto/ecdh gives %x", byHand, neg.SharedSecret)
 	}
-	pub, _ := lab.X25519(client.priv.Bytes(), lab.X25519Base[:])
-	if !bytes.Equal(pub, neg.ClientShare) {
-		t.Error("the client's key share is not private key times the base point")
+	pub, _ := lab.X25519(serverPrivate, lab.X25519Base[:])
+	if !bytes.Equal(pub, neg.ServerShare) {
+		t.Error("the server's key share is not private key times the base point")
+	}
+	// And the client's side of the exchange reaches the same secret.
+	kx, err := client.ProcessServerHello(neg.Hello)
+	if err != nil || !bytes.Equal(kx.SharedSecret, byHand) {
+		t.Errorf("the client's secret %x (%v)", kx.SharedSecret, err)
 	}
 }
 
@@ -179,18 +185,21 @@ func TestEveryExchangeUsesFreshKeysAndRandoms(t *testing.T) {
 }
 
 func TestNegotiateAgainstCapturedClients(t *testing.T) {
+	// A client with a hybrid share gets the hybrid, which this server prefers;
+	// one with only x25519 (curl on macOS, OpenSSL asked for it) gets x25519.
+	hybridShare := handshake.GroupX25519MLKEM768
 	cases := []struct {
 		file  string
-		share int // the key share the server uses
+		group uint16
 	}{
-		{"records/openssl41-tls13-hybrid-client.bin", 32}, // hybrid first, x25519 second: the server takes x25519
-		{"records/openssl41-tls13-x25519-client.bin", 32},
-		{"clienthello/openssl-4.1-default.bin", 32},
-		{"clienthello/openssl-4.1-alpn-x25519-p256.bin", 32},
-		{"clienthello/go-1.27.bin", 32},
-		{"clienthello/python-3.14-openssl-3.6.bin", 32},
-		{"clienthello/curl-8.14-secure-transport-http1.bin", 32},
-		{"clienthello/curl-8.14-secure-transport-http2.bin", 32},
+		{"records/openssl41-tls13-hybrid-client.bin", hybridShare},
+		{"records/openssl41-tls13-x25519-client.bin", handshake.GroupX25519},
+		{"clienthello/openssl-4.1-default.bin", hybridShare},
+		{"clienthello/openssl-4.1-alpn-x25519-p256.bin", handshake.GroupX25519},
+		{"clienthello/go-1.27.bin", hybridShare},
+		{"clienthello/python-3.14-openssl-3.6.bin", hybridShare},
+		{"clienthello/curl-8.14-secure-transport-http1.bin", handshake.GroupX25519},
+		{"clienthello/curl-8.14-secure-transport-http2.bin", handshake.GroupX25519},
 	}
 	for _, c := range cases {
 		t.Run(c.file, func(t *testing.T) {
@@ -199,8 +208,12 @@ func TestNegotiateAgainstCapturedClients(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if neg.Group != handshake.GroupX25519 || len(neg.ClientShare) != c.share || len(neg.SharedSecret) != 32 {
-				t.Errorf("group %s, share %d bytes", handshake.GroupName(neg.Group), len(neg.ClientShare))
+			wantShare, wantSecret := 32, 32
+			if c.group == hybridShare {
+				wantShare, wantSecret = 1184+32, 64
+			}
+			if neg.Group != c.group || len(neg.ClientShare) != wantShare || len(neg.SharedSecret) != wantSecret {
+				t.Errorf("group %s, share %d bytes, secret %d bytes", handshake.GroupName(neg.Group), len(neg.ClientShare), len(neg.SharedSecret))
 			}
 			if neg.Suite != TLSAES128GCMSHA256 || neg.Hello.CipherSuite != neg.Suite {
 				t.Errorf("suite %#x", neg.Suite)
@@ -323,7 +336,7 @@ func TestSmallOrderSharesAreRefused(t *testing.T) {
 }
 
 func TestNegotiateRefusesAnUnimplementedConfiguredGroup(t *testing.T) {
-	_, err := Negotiate(hello(t, nil), &ServerConfig{Groups: []uint16{handshake.GroupX25519MLKEM768}})
+	_, err := Negotiate(hello(t, nil), &ServerConfig{Groups: []uint16{handshake.GroupSecp384r1MLKEM1024}})
 	if err == nil || !strings.Contains(err.Error(), "not implemented") {
 		t.Fatalf("%v", err)
 	}
@@ -490,10 +503,12 @@ func TestARealClientAcceptsOurServerHelloAndDerivesTheSameSecrets(t *testing.T) 
 		want   uint16
 		suite  uint16
 	}{
-		{"default (hybrid and x25519)", nil, nil, handshake.GroupX25519, TLSAES128GCMSHA256},
+		{"default (hybrid and x25519)", nil, nil, handshake.GroupX25519MLKEM768, TLSAES128GCMSHA256},
+		{"the hybrid alone", []tls.CurveID{tls.X25519MLKEM768}, nil, handshake.GroupX25519MLKEM768, TLSAES128GCMSHA256},
+		{"the P-256 hybrid", []tls.CurveID{tls.SecP256r1MLKEM768}, []uint16{TLSAES128GCMSHA256}, handshake.GroupSecp256r1MLKEM768, TLSAES128GCMSHA256},
 		{"x25519", []tls.CurveID{tls.X25519}, nil, handshake.GroupX25519, TLSAES128GCMSHA256},
 		{"P-256", []tls.CurveID{tls.CurveP256}, nil, handshake.GroupSecp256r1, TLSAES128GCMSHA256},
-		{"AES-256-GCM with SHA-384", nil, []uint16{TLSAES256GCMSHA384}, handshake.GroupX25519, TLSAES256GCMSHA384},
+		{"AES-256-GCM with SHA-384", nil, []uint16{TLSAES256GCMSHA384}, handshake.GroupX25519MLKEM768, TLSAES256GCMSHA384},
 		{"ChaCha20-Poly1305", []tls.CurveID{tls.CurveP256}, []uint16{TLSCHACHA20POLY1305SHA256}, handshake.GroupSecp256r1, TLSCHACHA20POLY1305SHA256},
 	}
 	for _, c := range cases {
@@ -771,7 +786,11 @@ func FuzzNegotiate(f *testing.F) {
 			AlertFor(err)
 			return
 		}
-		if len(neg.SharedSecret) != 32 || neg.Hello.KeyShare == nil || !bytes.Equal(neg.Hello.KeyShare.Data, neg.ServerShare) {
+		wantSecret := 32
+		if IsHybrid(neg.Group) {
+			wantSecret = 64 // the curve's secret and ML-KEM's
+		}
+		if len(neg.SharedSecret) != wantSecret || neg.Hello.KeyShare == nil || !bytes.Equal(neg.Hello.KeyShare.Data, neg.ServerShare) {
 			t.Fatalf("incoherent result: %+v", neg)
 		}
 	})
