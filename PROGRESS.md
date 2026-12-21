@@ -17,8 +17,6 @@
 | 12 | Termination | | |
 | 13 | Numbers | | |
 
-Quizzes: L0 and L1 open.
-
 ## L0: Crypto lab
 
 Built `lab/`:

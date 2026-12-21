@@ -223,29 +223,3 @@ or from `tap -save` can be read without a network.
   that reallocates for every record, CCS accepted mid-message, a message cap
   removed, and so on). 14 failed the tests; the other changed nothing
   observable.
-
-## Quiz
-
-1. TCP can hand the receiver 60 bytes and then 40 of a 100-byte write. What
-   would TLS do wrong without records?
-2. A header says `17 03 03 ff ff`. What does `Reader.Read` do, and what
-   should the server send before closing? Why does it not wait for the
-   65535 bytes?
-3. Why can a receiver not pass the first byte of a record to the application
-   before the last byte arrives?
-4. The ServerHello record in a TLS 1.3 handshake has version `0x0303`. Where
-   is the real version?
-5. A 20 KB Certificate message is sent. How many records, and what is in the
-   second one? What does the receiver do with the 4-byte header if the first
-   record ends after 2 bytes of it?
-6. The server's protected records are 51, 382, 96 and 69 bytes. Which
-   handshake messages are they, and what does an eavesdropper learn from the
-   sizes alone?
-7. Why must a handshake message not straddle a key change? What alert does a
-   peer get that does that?
-8. An alert arrives with level `warning` and description `handshake_failure`.
-   Can the connection continue?
-9. The hybrid ServerHello is 1088 bytes longer than the X25519 one. Where do
-   they come from, and why is the ClientHello's increase larger?
-10. The tap prints a `change_cipher_spec` in a TLS 1.3 handshake. What does
-    it do there?

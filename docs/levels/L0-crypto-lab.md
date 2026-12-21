@@ -97,22 +97,3 @@ per-connection IV XOR the record's sequence number (L5).
 `KeyFromSecret` turns the DH secret into an AES key with one SHA-256. TLS
 uses HKDF, with labels, separate keys for each direction and a hash of the
 handshake mixed in (L4).
-
-## Quiz
-
-1. The wire carries `p`, `g`, `A` and `B`. What would an attacker need to
-   compute the shared secret, and why can't they get it?
-2. Why does `Group.Shared` refuse a peer share of 1? What would the secret
-   be?
-3. In the MITM run, Alice's encryption works and Bob's works. What exactly
-   is wrong, then?
-4. Mallory forwards Bob's real signature to Alice. Why does it fail to
-   verify, when it really is Bob's signature?
-5. Which key gives forward secrecy, the key share or the certificate key?
-   What does an attacker who steals the certificate key next year get?
-6. A record's 5-byte header is sent in clear. Why does it still go into
-   `Seal` as additional data?
-7. You see two GCM ciphertexts sent under the same key and nonce. You know
-   the first message starts with `GET / HTTP/1.1`. What do you learn?
-8. Why does TLS use DH to agree on a key, and AES-GCM to send the data,
-   instead of one of them for both?

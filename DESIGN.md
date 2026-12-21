@@ -66,7 +66,7 @@ Envelope/
   cmd/envelope  the CLI: lab, sniff, serve, get, proxy, bench
   scripts/      end-to-end runs against OpenSSL and curl
   testdata/     RFC 8448 traces, captured handshakes, fuzz corpora
-  docs/levels/  one note per level: the idea, the bytes, the quiz
+  docs/levels/  one note per level: the idea and the bytes
 ```
 
 ## How we know it is right
@@ -105,7 +105,7 @@ something outside Envelope:
 | 13 | Numbers | Handshakes per second against throughput; pprof of where the CPU goes; buffer reuse and escape analysis; against `crypto/tls` and `openssl s_server` |
 
 Each level: a short spec in its note, the code, tests against the outside
-checks above, and an entry in `PROGRESS.md` with what was built and a quiz.
+checks above, and an entry in `PROGRESS.md` with what was built.
 
 ## Conventions
 

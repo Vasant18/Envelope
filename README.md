@@ -7,7 +7,7 @@ and curves come from Go's standard library. No third-party modules.
 - [DESIGN.md](DESIGN.md): scope, what is hand-written, how it is checked, the levels
 - [PROGRESS.md](PROGRESS.md): where each level stands
 - [RUNNING.md](RUNNING.md): commands and ports
-- [docs/levels/](docs/levels/): one note per level, with a quiz
+- [docs/levels/](docs/levels/): one note per level
 
 ```
 go test ./...
