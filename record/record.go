@@ -96,7 +96,16 @@ var ErrNotTLS = errors.New("record: data does not start with a TLS record")
 type Reader struct {
 	r     io.Reader
 	first bool
-	hdr   [HeaderLen]byte
+
+	// The record being read, so that a read that fails part-way (a deadline
+	// that passed, say) can be tried again where it stopped.
+	hdr    [HeaderLen]byte
+	hdrN   int    // bytes of the header read
+	frag   []byte // the body, allocated once the header has been checked
+	fragN  int    // bytes of the body read
+	inBody bool
+	typ    ContentType
+	ver    uint16
 
 	// Limit is the largest fragment accepted. Plaintext records may not
 	// exceed MaxPlaintext; once records are protected the limit is
@@ -112,44 +121,71 @@ func NewReader(r io.Reader) *Reader {
 // between two records, and io.ErrUnexpectedEOF if the stream ends inside
 // one. The header is checked before the body is read, so a bad length costs
 // no memory. Header faults come back as *Error, carrying the alert to send.
+//
+// An error from the underlying reader that is not the end of the stream, a
+// deadline for instance, leaves the reader where it was: calling Read again
+// carries on with the same record.
 func (rd *Reader) Read() (Record, error) {
-	if _, err := io.ReadFull(rd.r, rd.hdr[:]); err != nil {
-		return Record{}, err
-	}
-	hdr := rd.hdr
-	first := rd.first
-	rd.first = false
-
-	typ := ContentType(hdr[0])
-	version := binary.BigEndian.Uint16(hdr[1:])
-	n := int(binary.BigEndian.Uint16(hdr[3:]))
-
-	if first {
-		if looksLikeHTTP(hdr[:]) {
-			return Record{}, ErrPlainHTTP
+	if !rd.inBody {
+		for rd.hdrN < HeaderLen {
+			n, err := rd.r.Read(rd.hdr[rd.hdrN:])
+			rd.hdrN += n
+			if rd.hdrN == HeaderLen {
+				break
+			}
+			if err != nil {
+				if err == io.EOF && rd.hdrN > 0 {
+					err = io.ErrUnexpectedEOF
+				}
+				return Record{}, err
+			}
 		}
-		if !typ.Valid() || hdr[1] != 3 {
-			return Record{}, ErrNotTLS
+		hdr := rd.hdr
+		rd.hdrN = 0
+		first := rd.first
+		rd.first = false
+
+		typ := ContentType(hdr[0])
+		version := binary.BigEndian.Uint16(hdr[1:])
+		n := int(binary.BigEndian.Uint16(hdr[3:]))
+
+		if first {
+			if looksLikeHTTP(hdr[:]) {
+				return Record{}, ErrPlainHTTP
+			}
+			if !typ.Valid() || hdr[1] != 3 {
+				return Record{}, ErrNotTLS
+			}
 		}
-	}
-	if !typ.Valid() {
-		return Record{}, &Error{UnexpectedMessage, fmt.Sprintf("unknown content type %d", uint8(typ))}
-	}
-	if hdr[1] != 3 {
-		return Record{}, &Error{ProtocolVersion, fmt.Sprintf("record version %#04x is not TLS", version)}
-	}
-	if n > rd.Limit {
-		return Record{}, &Error{RecordOverflow, fmt.Sprintf("record of %d bytes exceeds the limit of %d", n, rd.Limit)}
+		if !typ.Valid() {
+			return Record{}, &Error{UnexpectedMessage, fmt.Sprintf("unknown content type %d", uint8(typ))}
+		}
+		if hdr[1] != 3 {
+			return Record{}, &Error{ProtocolVersion, fmt.Sprintf("record version %#04x is not TLS", version)}
+		}
+		if n > rd.Limit {
+			return Record{}, &Error{RecordOverflow, fmt.Sprintf("record of %d bytes exceeds the limit of %d", n, rd.Limit)}
+		}
+		rd.typ, rd.ver = typ, version
+		rd.frag, rd.fragN, rd.inBody = make([]byte, n), 0, true
 	}
 
-	frag := make([]byte, n)
-	if _, err := io.ReadFull(rd.r, frag); err != nil {
-		if err == io.EOF {
-			err = io.ErrUnexpectedEOF
+	for rd.fragN < len(rd.frag) {
+		n, err := rd.r.Read(rd.frag[rd.fragN:])
+		rd.fragN += n
+		if rd.fragN == len(rd.frag) {
+			break
 		}
-		return Record{}, err
+		if err != nil {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			return Record{}, err
+		}
 	}
-	return Record{Type: typ, Version: version, Fragment: frag}, nil
+	rec := Record{Type: rd.typ, Version: rd.ver, Fragment: rd.frag}
+	rd.frag, rd.fragN, rd.inBody = nil, 0, false
+	return rec, nil
 }
 
 var httpMethods = []string{"GET ", "POST", "HEAD", "PUT ", "DELE", "OPTI", "CONN", "PATC", "TRAC"}
