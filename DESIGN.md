@@ -69,7 +69,8 @@ Envelope/
   keysched/     HKDF, HKDF-Expand-Label, Derive-Secret, transcript, key log
   certs/        test CA and certificates, PEM files, chain checks by hand, system roots
   tls13/        negotiation, key exchange, client and server state machines
-  cmd/envelope  the CLI: lab, sniff, serve, get, proxy, bench
+  attack/       a relay that tampers with a live connection, and the attack scenarios
+  cmd/envelope  the CLI: lab, sniff, serve, get, attack, proxy, bench
   scripts/      end-to-end runs against OpenSSL and curl
   internal/     rfc8448: the RFC's handshake as test data
   testdata/     RFC 5869 vectors, captured handshakes, fuzz corpora
@@ -104,7 +105,7 @@ something outside Envelope:
 | Record protection | Per-record nonces, the inner content type, padding, key-update limits; hand-written ChaCha20-Poly1305; `envelope decrypt` reads captured OpenSSL and Go conversations back with a key log |
 | Server, end to end | Test CA and leaf, EncryptedExtensions, Certificate, CertificateVerify, Finished, application data; curl, OpenSSL and Go's client get pages; RFC 8448's server flight reproduced byte for byte |
 | Client, end to end | `envelope get` connects to real sites; the chain is checked by hand against the system roots and agrees with `x509.Verify` on thousands of random chains; mutual TLS both ways; RFC 8448's client records reproduced byte for byte |
-| Attack lab | Tampered, replayed and reordered records; skipped handshake messages (real state-machine CVEs); downgrade sentinels; forward secrecy; fuzzing |
+| Attack lab | Tampered, replayed, reordered, dropped and truncated records; skipped handshake messages (the state-machine mistakes behind real CVEs); downgrade markers; forward secrecy and what a stolen key still gives; a rogue root; every parser fuzzed |
 | Robustness | Alerts, HelloRetryRequest, KeyUpdate, close_notify, timeouts |
 | Post-quantum hybrid | X25519MLKEM768 with `crypto/mlkem`, interop with OpenSSL 4.1, which offers it by default |
 | Resumption | NewSessionTicket, PSK binders, measured handshake savings |

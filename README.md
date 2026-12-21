@@ -24,6 +24,8 @@ curl --cacert certs/ca.pem https://localhost:17706/   # a page from our own TLS 
 scripts/serve.sh                                      # curl and OpenSSL against it, key logs compared
 go run ./cmd/envelope get -v https://example.com/     # our own TLS client, chain checked by hand
 scripts/get.sh                                        # the client against our server and OpenSSL's
+go run ./cmd/envelope attack all                      # fourteen attacks on a live connection, and what stops each
+scripts/fuzz.sh                                       # every fuzz target in the module
 go run ./cmd/envelope decrypt -keylog testdata/decrypt/openssl41-aes128-gcm.keys \
     testdata/decrypt/openssl41-aes128-gcm-client.bin testdata/decrypt/openssl41-aes128-gcm-server.bin
 ```

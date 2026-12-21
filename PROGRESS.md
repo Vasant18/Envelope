@@ -10,8 +10,8 @@
 | Record protection | done | [record-protection](docs/record-protection.md) |
 | Server, end to end | done | [server](docs/server.md) |
 | Client, end to end | done | [client](docs/client.md) |
-| Attack lab | next | |
-| Robustness | planned | |
+| Attack lab | done | [attacks](docs/attacks.md) |
+| Robustness | next | |
 | Post-quantum hybrid | planned | |
 | Resumption | planned | |
 | Termination in front of a backend | planned | |
@@ -293,3 +293,30 @@ Checked:
   each other; x509 checks critical extensions on the trusted end of the path; Go's
   client sends `bad_certificate` where curl sends `unknown_ca`; badssl.com's
   broken-certificate hosts only speak TLS 1.2.
+
+## Attack lab
+
+Built:
+
+- `attack/`: a relay between a client and a server that can change, drop,
+  repeat, reorder and invent records; fourteen scenarios on live connections:
+  `bit-flip`, `replay`, `reorder`, `drop`, `truncate`, `transcript-binding`,
+  `downgrade`, `wrong-name`, `stolen-certificate`, `skipped-messages`,
+  `change-cipher-spec`, `record-overflow`, `stolen-key`, `rogue-root`.
+- `envelope attack [name|all]`: runs them and prints each step, the verdict and
+  why.
+- `scripts/fuzz.sh`: every fuzz target in the module, found from the source.
+- `record`, `tls13`: at most five dummy change_cipher_spec records and sixteen
+  records without data in a row.
+
+Checked:
+
+- twelve scenarios are stopped, one is partly (forward secrecy holds,
+  impersonation with a stolen key does not) and one is not stopped by TLS (a
+  rogue root); the set runs repeatedly under the race detector;
+- sixteen fuzz targets, 8 seconds each, no failure;
+- ten planted bugs against the lab, all caught; one needed a new test;
+- findings: a reader dropped dummy change_cipher_spec records without limit, and
+  `Read` skipped records with no data without limit; `CheckSignature` verifies
+  SHA-1 (earlier part); the reviewer's three notes on `envelope get` (redirects to
+  http, an open redirect on the demo server) were real.

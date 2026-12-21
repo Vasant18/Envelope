@@ -24,6 +24,8 @@ ports.
 | `scripts/serve.sh` | `127.0.0.1:17706` | until the script ends |
 | `scripts/get.sh` | `127.0.0.1:17706` (envelope serve), `127.0.0.1:17707` (openssl s_server) | until the script ends |
 | `envelope get` | none | runs and exits |
+| `envelope attack` | none (in-memory connections) | runs and exits |
+| `scripts/fuzz.sh` | none | until it ends |
 | `envelope serve` by hand | `127.0.0.1:17706` unless `-listen` says otherwise | until stopped |
 | `envelope keyx -listen` by hand | whatever `-listen` says; the notes use `127.0.0.1:17704` | until stopped |
 | `envelope schedule` | none | runs and exits |
@@ -56,6 +58,7 @@ go test -race ./...
 go test ./record -run '^$' -fuzz FuzzReader -fuzztime 30s
 go test ./handshake -run '^$' -fuzz FuzzParseClientHello -fuzztime 30s
 go test ./handshake -run '^$' -fuzz FuzzParseServerHello -fuzztime 30s
+scripts/fuzz.sh 30      # every target below, found from the source
 go test ./tls13 -run '^$' -fuzz FuzzNegotiate -fuzztime 30s
 go test ./tls13 -run '^$' -fuzz FuzzClientHandshakeAgainstAnyServer -fuzztime 30s
 go test ./handshake -run '^$' -fuzz FuzzParseCertificateRequest -fuzztime 30s
