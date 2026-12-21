@@ -12,8 +12,8 @@
 | Client, end to end | done | [client](docs/client.md) |
 | Attack lab | done | [attacks](docs/attacks.md) |
 | Robustness | done | [robustness](docs/robustness.md) |
-| Post-quantum hybrid | next | |
-| Resumption | planned | |
+| Post-quantum hybrid | done | [post-quantum](docs/post-quantum.md) |
+| Resumption | next | |
 | Termination in front of a backend | planned | |
 | Performance numbers | planned | |
 
@@ -349,3 +349,29 @@ Checked:
   reached from its own code; the first reader lost bytes at a timeout; OpenSSL's
   `s_client` only reads its `K` and `k` command lines when its input arrives slowly
   and `-quiet` is off; badssl.com's hosts only speak TLS 1.2.
+
+## Post-quantum hybrid
+
+Built:
+
+- `tls13/kex.go`: one interface for what a group does on each side, over curves and
+  the two hybrids `X25519MLKEM768` and `SecP256r1MLKEM768` (`crypto/mlkem` for the
+  ML-KEM half, the halves in the order each group has).
+- The client sends a hybrid share and an x25519 share by default (`Shares` says
+  how many), asks for a hybrid through a HelloRetryRequest when it has to; the
+  server prefers the hybrids.
+- `-groups` on `envelope serve` and `envelope keyx` takes `x25519mlkem768` and
+  `p256mlkem768`.
+
+Checked:
+
+- Go's TLS client and server and OpenSSL 4.1's `s_client` and `s_server` for both
+  hybrids, equal key logs in every case;
+- our client and server for both groups, every suite, with and without a retry;
+- shares that are refused, a tampered ciphertext, a fuzzer on the server's answer;
+- real sites: example.com, cloudflare.com, google.com and wikipedia.org negotiate
+  X25519MLKEM768 with this client; github.com does not have it;
+- nine planted bugs, all caught; the two orderings are caught only by Go and OpenSSL,
+  since our two ends agree with each other either way;
+- finding: a hybrid ClientHello is about 1.5 KB, and the macOS curl captured in an
+  earlier part offers no hybrid at all.

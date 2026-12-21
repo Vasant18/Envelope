@@ -22,7 +22,7 @@ go run ./cmd/envelope ca -dir certs                   # a test CA and a server c
 go run ./cmd/envelope serve -cert certs/server.pem -key certs/server.key
 curl --cacert certs/ca.pem https://localhost:17706/   # a page from our own TLS server
 scripts/serve.sh                                      # curl and OpenSSL against it, key logs compared
-go run ./cmd/envelope get -v https://example.com/     # our own TLS client, chain checked by hand
+go run ./cmd/envelope get -v https://example.com/     # our own TLS client, chain checked by hand, post-quantum key exchange
 scripts/get.sh                                        # the client against our server and OpenSSL's
 go run ./cmd/envelope attack all                      # fourteen attacks on a live connection, and what stops each
 scripts/fuzz.sh                                       # every fuzz target in the module
