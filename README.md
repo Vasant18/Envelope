@@ -16,6 +16,7 @@ scripts/tap.sh                     # print the TLS records of real OpenSSL and c
 go run ./cmd/envelope sniff -listen 127.0.0.1:17703   # decode any client's ClientHello
 go run ./cmd/envelope keyx                            # a key exchange, both ends shown
 scripts/keyx.sh                                       # real OpenSSL and curl against our ServerHello
+go run ./cmd/envelope schedule                        # RFC 8448's key schedule, every value checked
 ```
 
 MIT licensed, see [LICENSE](LICENSE).

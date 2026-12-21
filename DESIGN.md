@@ -60,12 +60,13 @@ Envelope/
   lab/          L0: toy DH, unauthenticated DH and its MITM, AEAD, signatures
   record/       L1, L5: record framing, handshake-message reassembly; record protection
   handshake/    L2, L3: handshake messages and extensions, fingerprints
-  keysched/     L4: HKDF, HKDF-Expand-Label, Derive-Secret, transcript
+  keysched/     L4: HKDF, HKDF-Expand-Label, Derive-Secret, transcript, key log
   certs/        L6, L7: test CA, chain checks
   tls13/        L6+: Conn, client and server state machines
   cmd/envelope  the CLI: lab, sniff, serve, get, proxy, bench
   scripts/      end-to-end runs against OpenSSL and curl
-  testdata/     RFC 8448 traces, captured handshakes, fuzz corpora
+  internal/     rfc8448: the RFC's handshake as test data
+  testdata/     RFC 5869 vectors, captured handshakes, fuzz corpora
   docs/levels/  one note per level: the idea and the bytes
 ```
 
@@ -93,7 +94,7 @@ something outside Envelope:
 | 1 | Record layer | The 5-byte header, content types, the 2^14 limit, handshake-message reassembly; `envelope tap` prints the records of real OpenSSL and curl connections |
 | 2 | `envelope sniff` | Decode real ClientHellos (SNI, versions, groups, key shares, signature algorithms) from curl, OpenSSL, Go and a browser; a JA4 fingerprint |
 | 3 | Key exchange | X25519 and P-256 key shares, the ServerHello and the client's checks on it, HelloRetryRequest and downgrade markers parsed; a hand-written X25519 checked against `crypto/ecdh` |
-| 4 | Key schedule | Hand-written HKDF, the transcript hash, every RFC 8448 secret, `SSLKEYLOGFILE` |
+| 4 | Key schedule | Hand-written HKDF, the transcript hash, every RFC 8448 secret, `SSLKEYLOGFILE`; all three TLS 1.3 suites, checked against Go's and OpenSSL's key logs |
 | 5 | Record protection | Per-record nonces, the inner content type, padding; decrypt OpenSSL's encrypted handshake |
 | 6 | Server, end to end | Test CA and leaf, Certificate, CertificateVerify, Finished; curl gets a page |
 | 7 | Client, end to end | Connect to real sites; check the chain by hand against the system roots and compare with `x509.Verify`; mutual TLS |

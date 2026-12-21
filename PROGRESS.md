@@ -6,8 +6,8 @@
 | 1 | Record layer | done | [L1](docs/levels/L1-record-layer.md) |
 | 2 | `envelope sniff` | done | [L2](docs/levels/L2-client-hello.md) |
 | 3 | Key exchange | done | [L3](docs/levels/L3-key-exchange.md) |
-| 4 | Key schedule | next | |
-| 5 | Record protection | | |
+| 4 | Key schedule | done | [L4](docs/levels/L4-key-schedule.md) |
+| 5 | Record protection | next | |
 | 6 | Server, end to end | | |
 | 7 | Client, end to end | | |
 | 8 | Attack lab | | |
@@ -147,3 +147,40 @@ Checked:
 - the TLS 1.2 capture's ServerHello carries the downgrade marker;
 - `FuzzParseServerHello` and `FuzzNegotiate`;
 - 25 planted bugs, all caught (one needed a new test).
+
+## L4: Key schedule
+
+Built `keysched/`:
+
+- HKDF by hand (`Extract`, `Expand`) over HMAC, generic over the hash;
+  `ExpandLabel` and `DeriveSecret` with the `tls13 ` labels.
+- `Suite` for the three TLS 1.3 suites (SHA-256, SHA-384, ChaCha20), a running
+  `Transcript`, and `Schedule`: early, handshake and master stages, in order,
+  with the handshake, application, exporter and resumption secrets;
+  `TrafficKeys`, `FinishedKey`, `FinishedVerifyData`, `NextTrafficSecret`,
+  `ResumptionPSK`.
+- `KeyLog` in the SSLKEYLOGFILE format, created owner-only, safe to share
+  between connections, a no-op when nil.
+- `tls13`: the first flight now derives and logs the handshake traffic
+  secrets on both sides; the server offers all three suites.
+- `internal/rfc8448`: RFC 8448's handshake as data, copied from the RFC by
+  `extract.py`; `testdata/rfc5869` the same for HKDF.
+- `envelope schedule` replays RFC 8448 through the code, 19 values;
+  `envelope keyx` shows the handshake secrets; `keyx -keylog` writes them.
+
+Checked:
+
+- RFC 5869's seven vectors; `crypto/hkdf` on random and boundary inputs for
+  SHA-256 and SHA-384;
+- RFC 8448: every secret, key, IV, Finished MAC and transcript hash, the HKDF
+  info bytes, and its ClientHello and ServerHello through the earlier levels'
+  parsers and negotiation;
+- Go's TLS client: its handshake secrets equal ours for x25519, P-256,
+  AES-256-GCM/SHA-384 and ChaCha20-Poly1305;
+- OpenSSL 4.1: its server handshake secret appears in our key log for all
+  three suites (`scripts/keyx.sh`);
+- every byte of both hellos changes every secret; out-of-order schedule calls
+  are refused;
+- two fuzzers; 28 planted bugs, all caught;
+- finding: `crypto/hkdf.Expand` in Go 1.27.4 panics on a negative length
+  instead of returning an error.
