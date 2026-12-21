@@ -80,6 +80,39 @@ func (c *Conn) clientHandshake() error {
 	if err != nil {
 		return fail(err)
 	}
+
+	// A server that wants a key share for another group says so in a
+	// HelloRetryRequest; the client sends its hello again and the real
+	// ServerHello follows.
+	ccsSent := false
+	if sh.IsHelloRetryRequest() {
+		if cl, err = cl.Retry(sh); err != nil {
+			return fail(err)
+		}
+		if len(cl.Hello.SessionID) > 0 {
+			if _, err := c.wr.Write(record.ChangeCipherSpec, []byte{1}); err != nil {
+				return err
+			}
+			ccsSent = true
+		}
+		second := record.Message{Type: record.ClientHello, Body: cl.raw[record.MessageHeaderLen:], Raw: cl.raw}
+		if err := record.NewMessageWriter(c.wr).Write(second); err != nil {
+			return err
+		}
+		plain.AllowCompatCCS = true // the server's dummy record follows its request
+		if msg, err = plain.Next(); err != nil {
+			return fail(err)
+		}
+		if msg.Type != record.ServerHello {
+			return fail(&record.Error{Alert: record.UnexpectedMessage, Reason: fmt.Sprintf("%s where the ServerHello was due", msg.Type)})
+		}
+		if err := plain.AtBoundary(); err != nil {
+			return fail(err)
+		}
+		if sh, err = handshake.ParseServerHello(msg.Body); err != nil {
+			return fail(err)
+		}
+	}
 	kx, err := cl.ProcessServerHello(sh)
 	if err != nil {
 		return fail(err)
@@ -265,7 +298,7 @@ func (c *Conn) clientHandshake() error {
 
 	// A client that asked for compatibility mode sends the dummy
 	// change_cipher_spec before its second flight.
-	if len(cl.Hello.SessionID) > 0 {
+	if len(cl.Hello.SessionID) > 0 && !ccsSent {
 		if _, err := c.wr.Write(record.ChangeCipherSpec, []byte{1}); err != nil {
 			return err
 		}
@@ -278,15 +311,16 @@ func (c *Conn) clientHandshake() error {
 	c.prd = record.NewProtectedReader(c.rd, serverAppProt)
 
 	state := &ConnectionState{
-		Version:          handshake.VersionTLS13,
-		CipherSuite:      kx.Suite,
-		Group:            kx.Group,
-		SignatureScheme:  cv.Scheme,
-		ServerName:       cfg.ServerName,
-		ALPN:             ee.ALPN,
-		ClientRandom:     cl.Hello.Random,
-		PeerCertificates: peer,
-		VerifiedChain:    verified,
+		Version:           handshake.VersionTLS13,
+		CipherSuite:       kx.Suite,
+		Group:             kx.Group,
+		SignatureScheme:   cv.Scheme,
+		ServerName:        cfg.ServerName,
+		ALPN:              ee.ALPN,
+		ClientRandom:      cl.Hello.Random,
+		HelloRetryRequest: cl.retried,
+		PeerCertificates:  peer,
+		VerifiedChain:     verified,
 	}
 	c.state.Store(state)
 	return nil

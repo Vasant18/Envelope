@@ -146,7 +146,7 @@ func Negotiate(ch *handshake.ClientHello, cfg *ServerConfig) (*Negotiated, error
 	if clientShare == nil {
 		for _, g := range cfg.Groups {
 			if contains(ch.SupportedGroups, g) {
-				return nil, &RetryRequiredError{Group: g}
+				return nil, &RetryRequiredError{Group: g, Suite: suite}
 			}
 		}
 		return nil, &record.Error{Alert: record.HandshakeFailure, Reason: "no key exchange group in common"}

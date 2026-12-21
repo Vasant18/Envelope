@@ -33,12 +33,20 @@ func deriveHandshakeKeys(suiteID uint16, sharedSecret, clientHello, serverHello 
 	if !ok {
 		return nil, fmt.Errorf("tls13: cipher suite %#04x has no key schedule", suiteID)
 	}
+	tx := keysched.NewTranscript(suite)
+	tx.Add(clientHello)
+	return deriveHandshakeKeysFrom(suite, sharedSecret, tx, serverHello)
+}
+
+// deriveHandshakeKeysFrom is the same from a transcript that already holds
+// what came before the ServerHello: the ClientHello, or after a
+// HelloRetryRequest the message_hash, the HelloRetryRequest and the second
+// ClientHello.
+func deriveHandshakeKeysFrom(suite keysched.Suite, sharedSecret []byte, tx *keysched.Transcript, serverHello []byte) (*HandshakeKeys, error) {
 	sched := keysched.NewSchedule(suite, nil)
 	if err := sched.ExtractHandshake(sharedSecret); err != nil {
 		return nil, err
 	}
-	tx := keysched.NewTranscript(suite)
-	tx.Add(clientHello)
 	tx.Add(serverHello)
 	client, server, err := sched.HandshakeTraffic(tx.Sum())
 	if err != nil {

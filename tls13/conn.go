@@ -28,6 +28,10 @@ type ConnectionState struct {
 	ALPN            string // the selected application protocol, "" if none
 	ClientRandom    [32]byte
 
+	// HelloRetryRequest says the server asked the client to send its hello
+	// again, with a key share for another group.
+	HelloRetryRequest bool
+
 	// PeerCertificates is the chain the other side sent, leaf first, and
 	// VerifiedChain the path from the leaf to a trusted certificate; both are
 	// empty if the peer sent none (a client that was not asked, or declined)

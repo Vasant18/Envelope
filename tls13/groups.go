@@ -89,9 +89,13 @@ func generate(group uint16, r io.Reader) (*ecdh.PrivateKey, error) {
 }
 
 // RetryRequiredError means the client supports a group the server does too
-// but sent no key share for it. The answer would be a HelloRetryRequest;
-// this code does not send one, so the connection ends with handshake_failure.
-type RetryRequiredError struct{ Group uint16 }
+// but sent no key share for it. The answer is a HelloRetryRequest naming the
+// group (and the cipher suite already chosen), and the client sends its
+// ClientHello again with a share for it.
+type RetryRequiredError struct {
+	Group uint16
+	Suite uint16
+}
 
 func (e *RetryRequiredError) Error() string {
 	return fmt.Sprintf("tls13: no key share for %s, which needs a HelloRetryRequest", handshake.GroupName(e.Group))

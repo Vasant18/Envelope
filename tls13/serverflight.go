@@ -211,15 +211,16 @@ func (c *Conn) serverHandshake() error {
 
 	c.prd = record.NewProtectedReader(c.rd, clientAppProt)
 	c.state.Store(&ConnectionState{
-		Version:          handshake.VersionTLS13,
-		CipherSuite:      neg.Suite,
-		Group:            neg.Group,
-		SignatureScheme:  neg.Signature,
-		ServerName:       hs.ClientHello.ServerName,
-		ALPN:             neg.ALPN,
-		ClientRandom:     hs.ClientHello.Random,
-		PeerCertificates: peer,
-		VerifiedChain:    verified,
+		Version:           handshake.VersionTLS13,
+		CipherSuite:       neg.Suite,
+		Group:             neg.Group,
+		SignatureScheme:   neg.Signature,
+		ServerName:        hs.ClientHello.ServerName,
+		ALPN:              neg.ALPN,
+		ClientRandom:      hs.ClientHello.Random,
+		HelloRetryRequest: hs.Retried,
+		PeerCertificates:  peer,
+		VerifiedChain:     verified,
 	})
 	return nil
 }

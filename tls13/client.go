@@ -4,6 +4,7 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"time"
@@ -57,6 +58,14 @@ type Client struct {
 	priv   *ecdh.PrivateKey
 	raw    []byte // the ClientHello message as sent
 	log    *keysched.KeyLog
+
+	// After a HelloRetryRequest: the first ClientHello and the request, as
+	// sent and received, which the transcript starts from, and the suite the
+	// request chose, which the ServerHello must keep.
+	retried  bool
+	firstRaw []byte
+	hrrRaw   []byte
+	hrrSuite uint16
 }
 
 // signatureAlgorithms is what this client offers to verify, in order.
@@ -143,7 +152,13 @@ func fault(alert record.AlertDescription, format string, args ...any) error {
 // *record.Error with the alert to send.
 func (c *Client) ProcessServerHello(sh *handshake.ServerHello) (*KeyExchange, error) {
 	if sh.IsHelloRetryRequest() {
-		return nil, &RetryRequiredError{Group: sh.SelectedGroup}
+		if c.retried {
+			return nil, fault(record.UnexpectedMessage, "a second HelloRetryRequest")
+		}
+		return nil, &RetryRequiredError{Group: sh.SelectedGroup, Suite: sh.CipherSuite}
+	}
+	if c.retried && sh.CipherSuite != c.hrrSuite {
+		return nil, fault(record.IllegalParameter, "the cipher suite changed from %#04x to %#04x after the HelloRetryRequest", c.hrrSuite, sh.CipherSuite)
 	}
 
 	// Without supported_versions the server chose TLS 1.2 or older, which this
@@ -195,7 +210,21 @@ func (c *Client) ProcessServerHello(sh *handshake.ServerHello) (*KeyExchange, er
 	if err != nil {
 		return nil, err
 	}
-	keys, err := deriveHandshakeKeys(sh.CipherSuite, secret, c.raw, msg.Raw)
+	var keys *HandshakeKeys
+	if c.retried {
+		suite, ok := keysched.SuiteByID(sh.CipherSuite)
+		if !ok {
+			return nil, fmt.Errorf("tls13: cipher suite %#04x has no key schedule", sh.CipherSuite)
+		}
+		tx := keysched.NewTranscript(suite)
+		tx.Add(c.firstRaw)
+		tx.ReplaceWithMessageHash()
+		tx.Add(c.hrrRaw)
+		tx.Add(c.raw)
+		keys, err = deriveHandshakeKeysFrom(suite, secret, tx, msg.Raw)
+	} else {
+		keys, err = deriveHandshakeKeys(sh.CipherSuite, secret, c.raw, msg.Raw)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -209,5 +238,91 @@ func (c *Client) ProcessServerHello(sh *handshake.ServerHello) (*KeyExchange, er
 		ServerShare:  sh.KeyShare.Data,
 		SharedSecret: secret,
 		Keys:         keys,
+	}, nil
+}
+
+// Retry answers a HelloRetryRequest (RFC 8446, section 4.1.4). It checks the
+// request and returns the client to carry on with, whose Hello is the second
+// ClientHello to send: the same hello with a key share for the group the
+// server asked for in place of the first, and the server's cookie, if it sent
+// one, echoed back.
+func (c *Client) Retry(hrr *handshake.ServerHello) (*Client, error) {
+	if c.retried {
+		return nil, fault(record.UnexpectedMessage, "a second HelloRetryRequest")
+	}
+	if !hrr.IsHelloRetryRequest() {
+		return nil, errors.New("tls13: Retry needs a HelloRetryRequest")
+	}
+	if !hrr.Has(handshake.ExtSupportedVersions) || hrr.SelectedVersion != handshake.VersionTLS13 {
+		return nil, fault(record.IllegalParameter, "the HelloRetryRequest does not select TLS 1.3")
+	}
+	if hrr.LegacyVersion != handshake.VersionTLS12 || hrr.CompressionMethod != 0 {
+		return nil, fault(record.IllegalParameter, "a HelloRetryRequest with legacy_version %s and compression %d", handshake.VersionName(hrr.LegacyVersion), hrr.CompressionMethod)
+	}
+	if string(hrr.SessionID) != string(c.Hello.SessionID) {
+		return nil, fault(record.IllegalParameter, "the session id in the HelloRetryRequest is not an echo of the one sent")
+	}
+	if !contains(c.suites, hrr.CipherSuite) {
+		return nil, fault(record.IllegalParameter, "cipher suite %#04x was not offered", hrr.CipherSuite)
+	}
+	for _, e := range hrr.Extensions {
+		switch e.Type {
+		case handshake.ExtSupportedVersions, handshake.ExtKeyShare, handshake.ExtCookie:
+		default:
+			return nil, fault(record.UnsupportedExtension, "the HelloRetryRequest carries %s, which was not offered", handshake.ExtensionName(e.Type))
+		}
+	}
+
+	group, priv := c.group, c.priv
+	if hrr.Has(handshake.ExtKeyShare) {
+		g := hrr.SelectedGroup
+		if !contains(c.Hello.SupportedGroups, g) || !Supports(g) {
+			return nil, fault(record.IllegalParameter, "the server asks for %s, which was not offered", handshake.GroupName(g))
+		}
+		if g == c.group {
+			return nil, fault(record.IllegalParameter, "the server asks for %s, which the first ClientHello already carried", handshake.GroupName(g))
+		}
+		var err error
+		if priv, err = generate(g, nil); err != nil {
+			return nil, err
+		}
+		group = g
+	} else if len(hrr.Cookie) == 0 {
+		return nil, fault(record.IllegalParameter, "a HelloRetryRequest that changes nothing")
+	}
+
+	// The second hello: the same, with the new share and the cookie.
+	second := *c.Hello
+	second.Extensions = nil
+	for _, e := range c.Hello.Extensions {
+		switch e.Type {
+		case handshake.ExtKeyShare:
+			second.Extensions = append(second.Extensions, handshake.KeyShareExtension(handshake.KeyShare{Group: group, Data: priv.PublicKey().Bytes()}))
+		default:
+			second.Extensions = append(second.Extensions, e)
+		}
+	}
+	if len(hrr.Cookie) > 0 {
+		second.Extensions = append(second.Extensions, handshake.CookieExtension(hrr.Cookie))
+	}
+	body, err := second.Marshal()
+	if err != nil {
+		return nil, err
+	}
+	hello, err := handshake.ParseClientHello(body)
+	if err != nil {
+		return nil, err
+	}
+	msg, err := hello.Message()
+	if err != nil {
+		return nil, err
+	}
+	hrrMsg, err := hrr.Message()
+	if err != nil {
+		return nil, err
+	}
+	return &Client{
+		Hello: hello, suites: c.suites, group: group, priv: priv, raw: msg.Raw, log: c.log,
+		retried: true, firstRaw: c.raw, hrrRaw: hrrMsg.Raw, hrrSuite: hrr.CipherSuite,
 	}, nil
 }

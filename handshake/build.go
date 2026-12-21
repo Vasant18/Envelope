@@ -92,3 +92,10 @@ func PaddingExtension(n int) Extension {
 }
 
 func EmptyExtension(t uint16) Extension { return Extension{Type: t} }
+
+// CookieExtension echoes a server's cookie.
+func CookieExtension(cookie []byte) Extension {
+	return ext(ExtCookie, func(w *builder) {
+		w.vec16(func() { w.raw(cookie) })
+	})
+}
