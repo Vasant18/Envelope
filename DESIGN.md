@@ -15,17 +15,21 @@ google.com and checks its certificate chain itself.
 
 | Built by hand | Taken from the Go standard library |
 |---|---|
-| Record framing, reading and writing TLS records | AES, GCM, ChaCha20-Poly1305 |
+| Record framing, reading and writing TLS records | AES, GCM |
 | Every handshake message: encode and decode | X25519, P-256, ECDSA, Ed25519, RSA-PSS |
 | The handshake state machine, client and server | SHA-256, SHA-384, HMAC |
 | The transcript hash and the whole key schedule | ML-KEM-768 (for the hybrid level) |
 | Record protection: nonces, inner content type, padding | X.509 *creation* of test certificates |
 | Certificate-chain checks: names, dates, usage, signatures | |
 | HKDF (checked against `crypto/hkdf`) | |
+| ChaCha20-Poly1305 (the standard library has none) | |
 | Alerts, HelloRetryRequest, KeyUpdate, tickets | |
 
 The protocol is ours. The raw maths is the standard library's, because
-hand-written ciphers leak through timing. A few primitives are also written
+hand-written ciphers leak through timing. The one exception is
+ChaCha20-Poly1305, which the standard library does not offer and TLS 1.3 needs:
+it is written here without secret-dependent branches or lookups, checked
+against RFC 8439 and OpenSSL, and not audited. A few primitives are also written
 by hand in learning-only code (toy Diffie-Hellman, HKDF, X25519), tested
 against the standard library, and never used on the real path.
 
@@ -59,6 +63,8 @@ Out, theory only (written up in the level notes, not coded):
 Envelope/
   lab/          L0: toy DH, unauthenticated DH and its MITM, AEAD, signatures
   record/       L1, L5: record framing, handshake-message reassembly; record protection
+  aead/         L5: the cipher of a suite, from a traffic key
+  chacha20poly1305/  L5: RFC 8439, by hand
   handshake/    L2, L3: handshake messages and extensions, fingerprints
   keysched/     L4: HKDF, HKDF-Expand-Label, Derive-Secret, transcript, key log
   certs/        L6, L7: test CA, chain checks
@@ -95,7 +101,7 @@ something outside Envelope:
 | 2 | `envelope sniff` | Decode real ClientHellos (SNI, versions, groups, key shares, signature algorithms) from curl, OpenSSL, Go and a browser; a JA4 fingerprint |
 | 3 | Key exchange | X25519 and P-256 key shares, the ServerHello and the client's checks on it, HelloRetryRequest and downgrade markers parsed; a hand-written X25519 checked against `crypto/ecdh` |
 | 4 | Key schedule | Hand-written HKDF, the transcript hash, every RFC 8448 secret, `SSLKEYLOGFILE`; all three TLS 1.3 suites, checked against Go's and OpenSSL's key logs |
-| 5 | Record protection | Per-record nonces, the inner content type, padding; decrypt OpenSSL's encrypted handshake |
+| 5 | Record protection | Per-record nonces, the inner content type, padding, key-update limits; hand-written ChaCha20-Poly1305; `envelope decrypt` reads captured OpenSSL and Go conversations back with a key log |
 | 6 | Server, end to end | Test CA and leaf, Certificate, CertificateVerify, Finished; curl gets a page |
 | 7 | Client, end to end | Connect to real sites; check the chain by hand against the system roots and compare with `x509.Verify`; mutual TLS |
 | 8 | Attack lab | Tampered, replayed and reordered records; skipped handshake messages (real state-machine CVEs); downgrade sentinels; forward secrecy; fuzzing |

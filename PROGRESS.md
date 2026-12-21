@@ -7,8 +7,8 @@
 | 2 | `envelope sniff` | done | [L2](docs/levels/L2-client-hello.md) |
 | 3 | Key exchange | done | [L3](docs/levels/L3-key-exchange.md) |
 | 4 | Key schedule | done | [L4](docs/levels/L4-key-schedule.md) |
-| 5 | Record protection | next | |
-| 6 | Server, end to end | | |
+| 5 | Record protection | done | [L5](docs/levels/L5-record-protection.md) |
+| 6 | Server, end to end | next | |
 | 7 | Client, end to end | | |
 | 8 | Attack lab | | |
 | 9 | Robustness | | |
@@ -184,3 +184,42 @@ Checked:
 - two fuzzers; 28 planted bugs, all caught;
 - finding: `crypto/hkdf.Expand` in Go 1.27.4 panics on a negative length
   instead of returning an error.
+
+## L5: Record protection
+
+Built:
+
+- `record.Protector`: seals and opens records under a traffic key. Nonce is the
+  IV XOR the 64-bit record count; the record header is the authenticated data;
+  content, real type and padding go inside; a failed record means the connection
+  must close. `Writer.Protect` and `PadBlock` (padding to a block size),
+  `ProtectedReader` (records come back opened, with their inner type), and
+  `MessageReader` now reads from either kind of reader. Limits: 2^14 content,
+  2^14 + 256 encrypted, 239 bytes of padding after full content, and the
+  suite's record limit per key (AES-GCM about 2^24.5, ChaCha none).
+- `aead`: the cipher of a suite from a traffic key (AES-GCM from the standard
+  library) and the record limit.
+- `chacha20poly1305`: RFC 8439 written out, because the standard library has no
+  ChaCha20-Poly1305 (constant-time style, unaudited).
+- `tls13.ProtectorFor` and `HandshakeKeys.Protectors`.
+- `envelope decrypt -keylog keys.log c.bin s.bin`: decrypts a captured TLS 1.3
+  connection, follows the change to application keys and KeyUpdate, and checks
+  each Finished against the transcript.
+- `internal/rfc8439`: RFC 8439's vectors as data, extracted from its text.
+
+Checked:
+
+- RFC 8448: all 7 encrypted records sealed byte for byte and opened;
+- three real OpenSSL 4.1 conversations (AES-128-GCM, AES-256-GCM,
+  ChaCha20-Poly1305): every record decrypts and both Finished messages
+  verify; a live Go-to-Go conversation; wrong keys, damaged and truncated
+  captures, a changed transcript, a KeyUpdate;
+- ChaCha20-Poly1305: RFC 8439 vectors (11 Poly1305, 5 blocks, 3 encryptions,
+  3 key generations, the AEAD and decryption examples), 60 + 60 random cases
+  against OpenSSL 4.1, 3000 random cases against a big-integer Poly1305, every
+  bit of a sealed message authenticated;
+- every bit of a protected record, header included, is authenticated; order,
+  replay and loss are refused;
+- four fuzzers; 31 planted bugs, all caught (two needed new tests);
+- finding: the standard library has no public ChaCha20-Poly1305 (the design
+  said it had; corrected).

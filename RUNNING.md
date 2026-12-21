@@ -21,6 +21,7 @@ ports.
 | `scripts/keyx.sh` | `127.0.0.1:17704` (x25519 and P-256), `127.0.0.1:17705` (x25519 only) | until the script ends |
 | `envelope keyx -listen` by hand | whatever `-listen` says; the notes use `127.0.0.1:17704` | until stopped |
 | `envelope schedule` | none | runs and exits |
+| `envelope decrypt` | none | runs and exits |
 | `envelope sniff -listen` by hand | whatever `-listen` says; the notes use `127.0.0.1:17703` | until stopped |
 
 Before a script, check its ports are free:
@@ -52,4 +53,6 @@ go test ./handshake -run '^$' -fuzz FuzzParseServerHello -fuzztime 30s
 go test ./tls13 -run '^$' -fuzz FuzzNegotiate -fuzztime 30s
 go test ./keysched -run '^$' -fuzz FuzzExpandLabel -fuzztime 30s
 go test ./keysched -run '^$' -fuzz FuzzExpandAgainstStdlib -fuzztime 30s
+go test ./record -run '^$' -fuzz FuzzOpen -fuzztime 30s
+go test ./chacha20poly1305 -run '^$' -fuzz FuzzPoly1305 -fuzztime 30s
 ```
