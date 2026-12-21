@@ -93,7 +93,10 @@ func stolenKey(e *Env) (*Result, error) {
 		return nil, err
 	}
 	typ, _, err := good.Open(*flight)
-	r.step("attacker", "for contrast, the server_handshake_traffic_secret from the key exchange opens it at once (%s, %v): a secret that existed only in the two ends' memory, derived from private values that were thrown away", typ, err)
+	if err != nil {
+		return nil, fmt.Errorf("the real secret does not open the record: %w", err)
+	}
+	r.step("attacker", "for contrast, the server_handshake_traffic_secret from the key exchange opens it at once, a %s record: a secret that existed only in the two ends' memory, derived from private values that were thrown away", typ)
 	r.step("outcome", "the recording stays unreadable: each connection's keys came from a fresh key exchange, not from the certificate's key (forward secrecy)")
 
 	// But the key is still the server's identity.
