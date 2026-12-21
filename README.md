@@ -13,6 +13,7 @@ and curves come from Go's standard library. No third-party modules.
 go test ./...
 go run ./cmd/envelope lab          # Diffie-Hellman, man-in-the-middle, AES-GCM
 scripts/tap.sh                     # print the TLS records of real OpenSSL and curl
+go run ./cmd/envelope sniff -listen 127.0.0.1:17703   # decode any client's ClientHello
 ```
 
 MIT licensed, see [LICENSE](LICENSE).

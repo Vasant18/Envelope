@@ -59,7 +59,7 @@ Out, theory only (written up in the level notes, not coded):
 Envelope/
   lab/          L0: toy DH, unauthenticated DH and its MITM, AEAD, signatures
   record/       L1, L5: record framing, handshake-message reassembly; record protection
-  handshake/    L2, L3: handshake messages and extensions
+  handshake/    L2, L3: handshake messages and extensions, fingerprints
   keysched/     L4: HKDF, HKDF-Expand-Label, Derive-Secret, transcript
   certs/        L6, L7: test CA, chain checks
   tls13/        L6+: Conn, client and server state machines

@@ -4,8 +4,8 @@
 |---|---|---|---|
 | 0 | Crypto lab | done | [L0](docs/levels/L0-crypto-lab.md) |
 | 1 | Record layer | done | [L1](docs/levels/L1-record-layer.md) |
-| 2 | `envelope sniff` | next | |
-| 3 | Key exchange | | |
+| 2 | `envelope sniff` | done | [L2](docs/levels/L2-client-hello.md) |
+| 3 | Key exchange | next | |
 | 4 | Key schedule | | |
 | 5 | Record protection | | |
 | 6 | Server, end to end | | |
@@ -72,3 +72,41 @@ Checked:
   1088 bytes longer than with X25519, and example.com already answers with it;
   in TLS 1.3 the sizes of the protected records give away which handshake
   message each is.
+
+## L2: ClientHello and `envelope sniff`
+
+Built `handshake/`:
+
+- `ParseClientHello`: strict decoding of every vector, the RFC's rules
+  (duplicate extensions, `pre_shared_key` last, one key share per group,
+  matching identities and binders, one host name), host names limited to
+  visible ASCII, results that do not alias the input, a decode error or
+  illegal parameter with the alert to send.
+- Typed views of server_name, supported_versions, supported_groups,
+  signature_algorithms(_cert), ALPN, key_share, psk modes, pre_shared_key,
+  ec_point_formats, compress_certificate, record_size_limit, cookie, padding;
+  every other extension, and GREASE, kept as sent.
+- `Marshal` and the extension builders: the inverse, for the client later.
+- Name tables for suites, groups, signature schemes, versions and extensions.
+- JA3 and JA4.
+
+Built the tool: `envelope sniff <file>` decodes a saved ClientHello;
+`envelope sniff -listen addr` waits for a client, prints its ClientHello, and
+answers with a fatal handshake_failure alert (`-save` keeps the bytes).
+Network-sourced strings are printed quoted.
+
+Checked:
+
+- ten real ClientHellos (curl, Go, Python, OpenSSL 4.1 in four forms), all
+  re-encoding to the same bytes;
+- JA4 against Chrome's published `t13d1516h2_8daaf6152771_02713d6af862` and
+  `..._d8a2da3f94cd`, JA3 against the JA3 project's example;
+- every cut of every capture refused; 26 extension rule cases;
+- `FuzzParseClientHello`: 1.35 million runs, accepted input re-encodes
+  identically;
+- the listener against Go's TLS client and hostile hellos (escape sequences,
+  repeated extension, truncated message, oversize record, plain HTTP, silent
+  client, hello split over 7 records);
+- findings: Go, Python and OpenSSL 4.1 all offer X25519MLKEM768 first, which
+  makes their ClientHello about 1.5 KB against 311 bytes for the macOS system
+  curl; that curl still offers TLS 1.0, RC4 and 3DES.
