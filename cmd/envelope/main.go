@@ -9,11 +9,13 @@ import (
 const usage = `usage: envelope <command> [args]
 
 commands:
-  lab [dh|brute|mitm|aead]   crypto lab; no argument runs every part
+  lab [dh|brute|mitm|aead|x25519]   crypto lab; no argument runs every part
   records [-hex] <file|->    parse a captured stream of TLS records and print them
   tap -target host:port      relay TCP and print the TLS records passing through
   sniff <file|->             decode the ClientHello in a saved record stream
   sniff -listen addr         wait for a client, decode its ClientHello, hang up
+  keyx                       the key exchange, both ends in one process
+  keyx -listen addr          answer a client's ClientHello with a ServerHello
 `
 
 func main() {
@@ -31,6 +33,8 @@ func main() {
 		err = runTap(os.Args[2:])
 	case "sniff":
 		err = runSniff(os.Args[2:])
+	case "keyx":
+		err = runKeyx(os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return

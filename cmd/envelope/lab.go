@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -13,16 +14,17 @@ import (
 
 func runLab(args []string) error {
 	parts := map[string]func() error{
-		"dh":    labDH,
-		"brute": labBrute,
-		"mitm":  labMITM,
-		"aead":  labAEAD,
+		"dh":     labDH,
+		"brute":  labBrute,
+		"mitm":   labMITM,
+		"aead":   labAEAD,
+		"x25519": labX25519,
 	}
-	order := []string{"dh", "brute", "mitm", "aead"}
+	order := []string{"dh", "brute", "mitm", "aead", "x25519"}
 	if len(args) > 0 {
 		f, ok := parts[args[0]]
 		if !ok {
-			return fmt.Errorf("lab: unknown part %q (want dh, brute, mitm or aead)", args[0])
+			return fmt.Errorf("lab: unknown part %q (want dh, brute, mitm, aead or x25519)", args[0])
 		}
 		return f()
 	}
@@ -220,5 +222,48 @@ func labAEAD() error {
 	fmt.Printf("two messages, same key, same nonce. An eavesdropper who guesses\n")
 	fmt.Printf("the first is %q recovers the second: %q\n", p1, lab.XOR(lab.XOR(c1, c2), p1))
 	fmt.Println("TLS makes every nonce unique: per-record IV XOR the record's sequence number.")
+	return nil
+}
+
+func labX25519() error {
+	heading("X25519 by hand: the Montgomery ladder of RFC 7748, section 6.1")
+	alice, _ := hex.DecodeString("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+	bob, _ := hex.DecodeString("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+	alicePub, err := lab.X25519(alice, lab.X25519Base[:])
+	if err != nil {
+		return err
+	}
+	bobPub, err := lab.X25519(bob, lab.X25519Base[:])
+	if err != nil {
+		return err
+	}
+	s1, _ := lab.X25519(alice, bobPub)
+	s2, _ := lab.X25519(bob, alicePub)
+	fmt.Printf("Alice's private value  %s\n", hex.EncodeToString(alice))
+	fmt.Printf("Alice's public share A %s   (her value times the base point u = 9)\n", hex.EncodeToString(alicePub))
+	fmt.Printf("Bob's public share B   %s\n", hex.EncodeToString(bobPub))
+	fmt.Printf("Alice: a * B           %s\n", hex.EncodeToString(s1))
+	fmt.Printf("Bob:   b * A           %s\n", hex.EncodeToString(s2))
+	fmt.Printf("equal: %v; the RFC's published secret is 4a5d9d5b…1e161742\n", bytes.Equal(s1, s2))
+
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	peer, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	want, err := priv.ECDH(peer.PublicKey())
+	if err != nil {
+		return err
+	}
+	got, err := lab.X25519(priv.Bytes(), peer.PublicKey().Bytes())
+	if err != nil {
+		return err
+	}
+	fmt.Printf("\nOn a random pair, the hand-written ladder and crypto/ecdh agree: %v\n", bytes.Equal(got, want))
+	fmt.Println("The ladder does 255 steps of a few field multiplications mod 2^255-19;")
+	fmt.Println("it uses math/big and is not constant-time, so connections use crypto/ecdh.")
 	return nil
 }
