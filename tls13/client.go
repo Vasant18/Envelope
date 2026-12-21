@@ -1,0 +1,162 @@
+package tls13
+
+import (
+	"crypto/ecdh"
+	"crypto/rand"
+	"fmt"
+
+	"github.com/Vasant18/Envelope/handshake"
+	"github.com/Vasant18/Envelope/record"
+)
+
+// ClientConfig is what a client offers.
+type ClientConfig struct {
+	ServerName   string
+	ALPN         []string
+	CipherSuites []uint16 // default: TLS_AES_128_GCM_SHA256
+	Groups       []uint16 // default: x25519; a key share is sent for the first
+}
+
+// Client is a client part-way through the first flight: it holds the
+// private key behind the key share it sent.
+type Client struct {
+	// Hello is the ClientHello to send.
+	Hello *handshake.ClientHello
+
+	suites []uint16
+	group  uint16
+	priv   *ecdh.PrivateKey
+}
+
+// signatureAlgorithms is what this client offers to verify, in order.
+var signatureAlgorithms = []uint16{0x0403, 0x0807, 0x0804}
+
+// NewClient builds a ClientHello with a fresh key share.
+func NewClient(cfg ClientConfig) (*Client, error) {
+	suites := cfg.CipherSuites
+	if len(suites) == 0 {
+		suites = []uint16{TLSAES128GCMSHA256}
+	}
+	groups := cfg.Groups
+	if len(groups) == 0 {
+		groups = []uint16{handshake.GroupX25519}
+	}
+	for _, g := range groups {
+		if !Supports(g) {
+			return nil, fmt.Errorf("tls13: group %s is not implemented", handshake.GroupName(g))
+		}
+	}
+	priv, err := generate(groups[0])
+	if err != nil {
+		return nil, err
+	}
+
+	ch := &handshake.ClientHello{
+		LegacyVersion:      handshake.VersionTLS12,
+		SessionID:          make([]byte, 32),
+		CipherSuites:       suites,
+		CompressionMethods: []byte{0},
+	}
+	if _, err := rand.Read(ch.Random[:]); err != nil {
+		return nil, err
+	}
+	if _, err := rand.Read(ch.SessionID); err != nil {
+		return nil, err
+	}
+	if cfg.ServerName != "" {
+		ch.Extensions = append(ch.Extensions, handshake.ServerNameExtension(cfg.ServerName))
+	}
+	ch.Extensions = append(ch.Extensions,
+		handshake.SupportedVersionsExtension(handshake.VersionTLS13),
+		handshake.SupportedGroupsExtension(groups...),
+		handshake.SignatureAlgorithmsExtension(signatureAlgorithms...),
+	)
+	if len(cfg.ALPN) > 0 {
+		ch.Extensions = append(ch.Extensions, handshake.ALPNExtension(cfg.ALPN...))
+	}
+	ch.Extensions = append(ch.Extensions,
+		handshake.KeyShareExtension(handshake.KeyShare{Group: groups[0], Data: priv.PublicKey().Bytes()}))
+
+	body, err := ch.Marshal()
+	if err != nil {
+		return nil, err
+	}
+	hello, err := handshake.ParseClientHello(body)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{Hello: hello, suites: suites, group: groups[0], priv: priv}, nil
+}
+
+// KeyExchange is what the client learns from a ServerHello it accepts.
+type KeyExchange struct {
+	Suite        uint16
+	Group        uint16
+	ClientShare  []byte
+	ServerShare  []byte
+	SharedSecret []byte
+}
+
+func fault(alert record.AlertDescription, format string, args ...any) error {
+	return &record.Error{Alert: alert, Reason: fmt.Sprintf(format, args...)}
+}
+
+// ProcessServerHello makes the checks RFC 8446 requires of a client on a
+// ServerHello and, if they pass, computes the shared secret. Every fault is a
+// *record.Error with the alert to send.
+func (c *Client) ProcessServerHello(sh *handshake.ServerHello) (*KeyExchange, error) {
+	if sh.IsHelloRetryRequest() {
+		return nil, &RetryRequiredError{Group: sh.SelectedGroup}
+	}
+
+	// Without supported_versions the server chose TLS 1.2 or older, which this
+	// client does not offer. A downgrade marker says it was pushed there.
+	if !sh.Has(handshake.ExtSupportedVersions) {
+		if v, ok := sh.DowngradeSentinel(); ok {
+			return nil, fault(record.IllegalParameter, "the ServerHello random carries a downgrade marker for %s", handshake.VersionName(v))
+		}
+		return nil, fault(record.ProtocolVersion, "the server chose a version below TLS 1.3")
+	}
+	if sh.SelectedVersion != handshake.VersionTLS13 {
+		return nil, fault(record.IllegalParameter, "the server selected %s, which was not offered", handshake.VersionName(sh.SelectedVersion))
+	}
+	if sh.LegacyVersion != handshake.VersionTLS12 {
+		return nil, fault(record.IllegalParameter, "legacy_version %s, want 0x0303", handshake.VersionName(sh.LegacyVersion))
+	}
+	if string(sh.SessionID) != string(c.Hello.SessionID) {
+		return nil, fault(record.IllegalParameter, "the session id is not an echo of the one sent")
+	}
+	if sh.CompressionMethod != 0 {
+		return nil, fault(record.IllegalParameter, "compression method %d selected", sh.CompressionMethod)
+	}
+	if !contains(c.suites, sh.CipherSuite) {
+		return nil, fault(record.IllegalParameter, "cipher suite %#04x was not offered", sh.CipherSuite)
+	}
+
+	// A ServerHello may only answer extensions the client sent. This client
+	// offers no pre-shared key, and only these two answer in a ServerHello.
+	for _, e := range sh.Extensions {
+		switch e.Type {
+		case handshake.ExtSupportedVersions, handshake.ExtKeyShare:
+		default:
+			return nil, fault(record.UnsupportedExtension, "the server sent %s, which was not offered", handshake.ExtensionName(e.Type))
+		}
+	}
+	if sh.KeyShare == nil {
+		return nil, fault(record.MissingExtension, "no key_share in the ServerHello")
+	}
+	if sh.KeyShare.Group != c.group {
+		return nil, fault(record.IllegalParameter, "key share for %s, but the share sent was for %s", handshake.GroupName(sh.KeyShare.Group), handshake.GroupName(c.group))
+	}
+	secret, err := agree(c.group, c.priv, sh.KeyShare.Data)
+	if err != nil {
+		return nil, err
+	}
+	return &KeyExchange{
+		Suite:        sh.CipherSuite,
+		Group:        c.group,
+		ClientShare:  c.priv.PublicKey().Bytes(),
+		ServerShare:  sh.KeyShare.Data,
+		SharedSecret: secret,
+	}, nil
+}
