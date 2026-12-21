@@ -12,7 +12,7 @@ import (
 )
 
 // capturedHello reads the first handshake message of a saved record stream.
-func capturedMessage(t testing.TB, path string) record.Message {
+func capturedMessageOfAnyType(t testing.TB, path string) record.Message {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -22,6 +22,12 @@ func capturedMessage(t testing.TB, path string) record.Message {
 	if err != nil {
 		t.Fatalf("%s: %v", path, err)
 	}
+	return msg
+}
+
+func capturedMessage(t testing.TB, path string) record.Message {
+	t.Helper()
+	msg := capturedMessageOfAnyType(t, path)
 	if msg.Type != record.ClientHello {
 		t.Fatalf("%s: first message is %v", path, msg.Type)
 	}
