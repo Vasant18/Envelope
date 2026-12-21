@@ -1,8 +1,8 @@
-# L5: Record protection
+# Record protection
 
 Up to the ServerHello every record is plaintext. From the next one on, each is
 encrypted and authenticated, and from outside nothing about it is left but its
-size: it all looks like `17 03 03 <length>` followed by noise. This level builds
+size: it all looks like `17 03 03 <length>` followed by noise. This part builds
 the sealing and opening of those records, and a command that, given a capture
 and the key log, reads the whole conversation back.
 
@@ -37,7 +37,7 @@ receiver refuses it (`unexpected_message`).
 
 The ciphertext is made by an AEAD, AES-GCM or ChaCha20-Poly1305, with:
 
-- **the key and IV** from the traffic secret (the key schedule level);
+- **the key and IV** from the traffic secret (the key schedule);
 - **the nonce**, the record's count (64 bits, starting at 0 for each key) padded
   on the left with zeros to 12 bytes and XORed with the IV. No two records
   under one key share a count, so none share a nonce, which is the one rule
@@ -60,7 +60,7 @@ continued, and `Protector` says so.
 
 ## 3. Padding hides the lengths the tap measured
 
-The record layer level's tap showed that the sizes of the server's protected
+The record tap showed that the sizes of the server's protected
 records, 51, 382, 96 and 69 bytes, spelled out EncryptedExtensions, a
 certificate, CertificateVerify and Finished. TLS 1.3 lets the sender add zeros
 after the type byte to blunt that. `Writer.PadBlock` pads each record to a
@@ -81,7 +81,7 @@ Padding costs bandwidth, and the record limit caps it: content of the maximum
 | ChaCha20-Poly1305, records under one key | none before the 64-bit count would wrap |
 
 `Protector.Seal` returns `ErrKeyUpdateRequired` at the limit and does not use a
-count; the KeyUpdate itself is a later level.
+count; the KeyUpdate itself is a later part.
 
 ## 5. Faults and their alerts
 

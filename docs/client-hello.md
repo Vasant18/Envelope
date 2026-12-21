@@ -1,10 +1,10 @@
-# L2: The ClientHello and `envelope sniff`
+# The ClientHello and `envelope sniff`
 
 The ClientHello is the first thing a TLS client sends, and it is sent in the
 clear: there are no keys yet. Everything a client announces about itself, who
 it wants to talk to, which versions and ciphers it speaks, which key it offers
 for the key exchange, is readable by every router on the path and by every
-WAF. This level decodes it, strictly, and turns it into a fingerprint.
+WAF. This part decodes it, strictly, and turns it into a fingerprint.
 
 ```
 go test ./...
@@ -74,7 +74,7 @@ share is 32 bytes. The hybrid `X25519MLKEM768` share is 1216: a 1184-byte
 ML-KEM-768 public key plus the 32-byte X25519 key. OpenSSL 4.1, Go 1.27 and
 Python's OpenSSL 3.6 all send it first, and their ClientHellos are about 1.5 KB
 instead of a few hundred bytes. (The server's side of this, 1088 bytes of
-ML-KEM ciphertext, was measured in the record layer level.)
+ML-KEM ciphertext, was measured with the record tap.)
 
 ## 3. Reading it safely
 
@@ -104,7 +104,7 @@ attacker-controlled structure, and it is strict:
 captured ClientHellos re-encode to exactly the bytes they came from, and the
 fuzzer asserts that anything the parser accepts re-encodes identically.
 `ClientHello.Marshal` and the extension builders (`ServerNameExtension`,
-`KeyShareExtension`, ...) are also what the client in a later level uses to
+`KeyShareExtension`, ...) are also what the client uses to
 send its own.
 
 ## 4. GREASE

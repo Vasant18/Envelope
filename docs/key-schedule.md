@@ -1,4 +1,4 @@
-# L4: The key schedule
+# The key schedule
 
 The key exchange gave both sides one shared secret. A connection needs many
 keys: one for each direction, one set for the handshake and another for
@@ -100,7 +100,7 @@ that reset it was caught.
 - **Traffic keys.** From any traffic secret: `key = ExpandLabel(secret, "key",
   "", keyLen)` and `iv = ExpandLabel(secret, "iv", "", 12)`. The key is 16
   bytes for AES-128-GCM and 32 for AES-256-GCM and ChaCha20-Poly1305. The
-  record protection level uses them.
+  record protection uses them.
 - **Finished.** `finished_key = ExpandLabel(base, "finished", "", hashLen)`
   and the message holds `HMAC(finished_key, transcript hash)`: proof that the
   sender has the handshake secret and has seen the same handshake.
@@ -151,7 +151,7 @@ all equal the RFC's. The tests check more: the
 HKDF info bytes the RFC prints, the transcript hashes at each point, the
 exporter secret, the resumption key, and that the RFC's own ClientHello and
 ServerHello parse, re-encode to the same bytes, and negotiate in the code of the
-earlier levels. The shared secret there comes out of both `crypto/ecdh` and
+earlier parts. The shared secret there comes out of both `crypto/ecdh` and
 the hand-written ladder from the RFC's two private keys.
 
 ## 8. Against real implementations

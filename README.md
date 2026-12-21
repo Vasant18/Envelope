@@ -1,13 +1,14 @@
 # Envelope
 
-TLS 1.3 written from the RFC in Go, one level at a time, to learn what
-every byte of a handshake does. The protocol is hand-written; the ciphers
-and curves come from Go's standard library. No third-party modules.
+TLS 1.3 written from the RFC in Go, one part at a time, to learn what
+every byte of a handshake does. The protocol is hand-written; AES-GCM and the
+curves come from Go's standard library, and ChaCha20-Poly1305, which the
+standard library lacks, is written here. No third-party modules.
 
-- [DESIGN.md](DESIGN.md): scope, what is hand-written, how it is checked, the levels
-- [PROGRESS.md](PROGRESS.md): where each level stands
+- [DESIGN.md](DESIGN.md): scope, what is hand-written, how it is checked, the parts
+- [PROGRESS.md](PROGRESS.md): where each part stands
 - [RUNNING.md](RUNNING.md): commands and ports
-- [docs/levels/](docs/levels/): one note per level
+- [docs/](docs/): one note per part
 
 ```
 go test ./...

@@ -1,8 +1,8 @@
-# L3: The key exchange and the ServerHello
+# The key exchange and the ServerHello
 
 The first flight in each direction settles two things: which parameters both
 sides will use, and one shared secret that nobody on the wire can compute.
-This level builds the server's half, the ServerHello, and the checks a client
+This part builds the server's half, the ServerHello, and the checks a client
 makes on it, and shows the secret appearing on both ends from public
 numbers only.
 
@@ -33,11 +33,11 @@ Each side now computes the secret
 and `B` are 32 bytes each, in the clear, in the two hello messages. The secret
 is `a·B = b·A`: the same point of the curve, reached from either end. An
 observer has `A` and `B` and would have to solve the discrete logarithm to get
-it (the first level showed why that is out of reach).
+it (the crypto lab showed why that is out of reach).
 
 This is the only secret derived so far. It is not yet the encryption key:
 the key schedule that turns it, plus a hash of the handshake, into traffic
-keys is the next level. Until then the client, having read the ServerHello,
+keys comes next, in the key schedule. Until then the client, having read the ServerHello,
 can compute its handshake keys and waits for the encrypted rest. The listener
 does not send it.
 
@@ -190,7 +190,7 @@ key and the server's share.
   it takes, and nothing after one it refuses. The script runs OpenSSL with its
   default groups, `-groups X25519`, `-groups P-256`, the hybrid alone, TLS 1.2
   only, and a share-less group against an x25519-only server, and curl.
-- **Captured clients.** All eight TLS 1.3 ClientHellos from the earlier levels
+- **Captured clients.** All eight TLS 1.3 ClientHellos from the earlier parts
   negotiate x25519; the TLS 1.2 one is refused with `protocol_version`.
 - **Fuzzing.** `FuzzParseServerHello` and `FuzzNegotiate`, seeded with the
   captures; every accepted ServerHello re-encodes identically, and no

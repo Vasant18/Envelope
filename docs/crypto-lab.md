@@ -1,4 +1,4 @@
-# L0: Crypto lab
+# Crypto lab
 
 Every idea TLS 1.3 is built from, in small code you can run: Diffie-Hellman,
 why it needs a signature, and authenticated encryption. Nothing here is on
@@ -92,8 +92,8 @@ GCM encrypts by XOR with a keystream made from the key and the nonce. Two
 messages with the same pair share a keystream, so `c1 XOR c2 = p1 XOR p2`.
 An eavesdropper who knows or guesses one message reads the other, with no
 key. TLS makes reuse impossible by building each record's nonce from a
-per-connection IV XOR the record's sequence number (L5).
+per-connection IV XOR the record's sequence number (see record protection).
 
 `KeyFromSecret` turns the DH secret into an AES key with one SHA-256. TLS
 uses HKDF, with labels, separate keys for each direction and a hash of the
-handshake mixed in (L4).
+handshake mixed in (see the key schedule).

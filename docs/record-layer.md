@@ -1,7 +1,7 @@
-# L1: The record layer
+# The record layer
 
 Every byte TLS sends travels inside a record: a 5-byte header and a
-fragment. This level builds the framing, checks it against real OpenSSL
+fragment. This part builds the framing, checks it against real OpenSSL
 traffic, and gives you a tool, `envelope tap`, that prints the records of
 any TLS connection.
 
@@ -61,8 +61,8 @@ five bytes are in the clear and say how long the ciphertext is.
 record, except that a client's very first ClientHello may carry `0x0301`.
 It is frozen because early TLS 1.3 experiments with a new number in this
 field broke middleboxes that rejected values they did not know. The real
-version is negotiated inside the handshake (an extension, in the next
-level). A receiver ignores everything in the field but the major byte `03`.
+version is negotiated inside the handshake (an extension in the
+ClientHello). A receiver ignores everything in the field but the major byte `03`.
 
 The reader enforces exactly that: major byte 3 or the record is refused
 (`protocol_version`); the minor byte is read and ignored.
@@ -170,7 +170,7 @@ Things to see in it:
    ServerHello are plaintext, because the keys do not exist yet. Everything
    after the ServerHello, including the certificate, is protected, and its
    record type is `application_data`. TLS 1.3 hides the real type inside the
-   ciphertext (the record protection level). Compare TLS 1.2, where the
+   ciphertext (see record protection). Compare TLS 1.2, where the
    tap names ServerHello, Certificate, ServerKeyExchange and ServerHelloDone
    in the clear: anyone on the path can read who the server is. (The name the
    client asks for, SNI, is in the ClientHello and is readable in both.)
