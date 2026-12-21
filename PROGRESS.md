@@ -5,8 +5,8 @@
 | 0 | Crypto lab | done | [L0](docs/levels/L0-crypto-lab.md) |
 | 1 | Record layer | done | [L1](docs/levels/L1-record-layer.md) |
 | 2 | `envelope sniff` | done | [L2](docs/levels/L2-client-hello.md) |
-| 3 | Key exchange | next | |
-| 4 | Key schedule | | |
+| 3 | Key exchange | done | [L3](docs/levels/L3-key-exchange.md) |
+| 4 | Key schedule | next | |
 | 5 | Record protection | | |
 | 6 | Server, end to end | | |
 | 7 | Client, end to end | | |
@@ -110,3 +110,40 @@ Checked:
 - findings: Go, Python and OpenSSL 4.1 all offer X25519MLKEM768 first, which
   makes their ClientHello about 1.5 KB against 311 bytes for the macOS system
   curl; that curl still offers TLS 1.0, RC4 and 3DES.
+
+## L3: Key exchange
+
+Built:
+
+- `lab.X25519`: the RFC 7748 ladder by hand over `math/big`, for reading and
+  for checking `crypto/ecdh`; `envelope lab x25519` shows the RFC's example.
+- `handshake.ParseServerHello`, `Marshal`, builders: both forms, ServerHello
+  and HelloRetryRequest (the fixed random, a bare group in the key_share), the
+  downgrade markers, selected identity and cookie.
+- `tls13/`: `Negotiate` (version, compression, cipher suite, group, share
+  checks, small-order shares refused, key generation, the ServerHello), the
+  client's `NewClient` and `ProcessServerHello` (every check RFC 8446 puts on a
+  ServerHello), `ServeKeyExchange` (read the ClientHello, answer with the
+  ServerHello and the dummy change_cipher_spec, or with the alert for the
+  fault). Groups: x25519 and P-256. HelloRetryRequest is not sent; the
+  case ends with `handshake_failure`.
+- `envelope keyx` (both ends in one process) and `envelope keyx -listen`.
+
+Checked:
+
+- RFC 7748's vectors (1 and 1000 iterations, the Alice and Bob exchange);
+  200 random pairs and 200 arbitrary points against `crypto/ecdh`; the
+  small-order points;
+- the secret from `crypto/ecdh` equals the hand-written ladder's in a full
+  client and server exchange;
+- Go's TLS client accepts our ServerHello for its default groups, x25519
+  and P-256 (its key log gets the handshake secrets), and does not for one
+  with a wrong session id;
+- OpenSSL 4.1 does the same in `scripts/keyx.sh` (`-keylogfile`), and gets
+  the right alert for the hybrid alone, TLS 1.2 only, and a group with no
+  share; curl is answered;
+- all eight TLS 1.3 captures negotiate x25519 (OpenSSL's, Go's and Python's
+  hybrid ClientHellos carry an x25519 share too); the TLS 1.2 one is refused;
+- the TLS 1.2 capture's ServerHello carries the downgrade marker;
+- `FuzzParseServerHello` and `FuzzNegotiate`;
+- 25 planted bugs, all caught (one needed a new test).

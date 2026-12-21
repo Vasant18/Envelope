@@ -92,7 +92,7 @@ something outside Envelope:
 | 0 | Crypto lab | DH with p = 23, then with 2048 bits; a MITM on unauthenticated DH and a signature stopping it; AES-GCM tamper and nonce-reuse failures |
 | 1 | Record layer | The 5-byte header, content types, the 2^14 limit, handshake-message reassembly; `envelope tap` prints the records of real OpenSSL and curl connections |
 | 2 | `envelope sniff` | Decode real ClientHellos (SNI, versions, groups, key shares, signature algorithms) from curl, OpenSSL, Go and a browser; a JA4 fingerprint |
-| 3 | Key exchange | X25519 and ServerHello; a hand-written X25519 checked against `crypto/ecdh` |
+| 3 | Key exchange | X25519 and P-256 key shares, the ServerHello and the client's checks on it, HelloRetryRequest and downgrade markers parsed; a hand-written X25519 checked against `crypto/ecdh` |
 | 4 | Key schedule | Hand-written HKDF, the transcript hash, every RFC 8448 secret, `SSLKEYLOGFILE` |
 | 5 | Record protection | Per-record nonces, the inner content type, padding; decrypt OpenSSL's encrypted handshake |
 | 6 | Server, end to end | Test CA and leaf, Certificate, CertificateVerify, Finished; curl gets a page |

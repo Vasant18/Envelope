@@ -14,6 +14,8 @@ go test ./...
 go run ./cmd/envelope lab          # Diffie-Hellman, man-in-the-middle, AES-GCM
 scripts/tap.sh                     # print the TLS records of real OpenSSL and curl
 go run ./cmd/envelope sniff -listen 127.0.0.1:17703   # decode any client's ClientHello
+go run ./cmd/envelope keyx                            # a key exchange, both ends shown
+scripts/keyx.sh                                       # real OpenSSL and curl against our ServerHello
 ```
 
 MIT licensed, see [LICENSE](LICENSE).
