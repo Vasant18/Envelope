@@ -39,6 +39,11 @@ type ClientConfig struct {
 	// Identity is the certificate and key sent if the server asks for one.
 	Identity *certs.Identity
 
+	// SessionCache turns resumption on: the client keeps the tickets servers
+	// give it and offers one when it connects to the same name again, which
+	// makes the handshake shorter (no certificate, no signature to check).
+	SessionCache SessionCache
+
 	// HandshakeTimeout and KeyUpdateAfter are as in ServerConfig.
 	HandshakeTimeout time.Duration
 	KeyUpdateAfter   uint64
@@ -66,6 +71,11 @@ type Client struct {
 	// turns the server's share into the shared secret.
 	sent   []uint16
 	finish map[uint16]func(serverShare []byte) ([]byte, error)
+
+	// The session offered, if any, and the age reported with it; a retry offers
+	// it again with a new binder.
+	session *Session
+	pskAge  uint32
 
 	// After a HelloRetryRequest: the first ClientHello and the request, as
 	// sent and received, which the transcript starts from, and the suite the
@@ -141,7 +151,25 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	}
 	ch.Extensions = append(ch.Extensions, handshake.KeyShareExtension(keyShares...))
 
-	body, err := ch.Marshal()
+	// Resumption: say tickets are welcome, and offer one if there is one. The
+	// pre_shared_key extension must come last, since its binders cover
+	// everything before them.
+	var session *Session
+	var age uint32
+	now := time.Now()
+	if cfg.Now != nil {
+		now = cfg.Now()
+	}
+	if cfg.SessionCache != nil {
+		ch.Extensions = append(ch.Extensions, handshake.PSKModesExtension(pskDHEKE))
+		if cfg.ServerName != "" {
+			if sess := cfg.SessionCache.Get(cfg.ServerName); sess != nil && !sess.expired(now) && contains(suites, sess.Suite) {
+				session = sess
+				age = uint32(now.Sub(sess.Created)/time.Millisecond) + sess.AgeAdd
+			}
+		}
+	}
+	body, err := withBinder(ch, session, age, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +181,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{Hello: hello, suites: suites, sent: sent, finish: finish, raw: msg.Raw, log: cfg.KeyLog}, nil
+	return &Client{Hello: hello, suites: suites, sent: sent, finish: finish, raw: msg.Raw, log: cfg.KeyLog, session: session, pskAge: age}, nil
 }
 
 // KeyExchange is what the client learns from a ServerHello it accepts.
@@ -164,6 +192,7 @@ type KeyExchange struct {
 	ServerShare  []byte
 	SharedSecret []byte
 	Keys         *HandshakeKeys
+	Resumed      bool // the server accepted the ticket the client offered
 }
 
 func fault(alert record.AlertDescription, format string, args ...any) error {
@@ -213,6 +242,10 @@ func (c *Client) ProcessServerHello(sh *handshake.ServerHello) (*KeyExchange, er
 	for _, e := range sh.Extensions {
 		switch e.Type {
 		case handshake.ExtSupportedVersions, handshake.ExtKeyShare:
+		case handshake.ExtPreSharedKey:
+			if !c.Hello.Has(handshake.ExtPreSharedKey) {
+				return nil, fault(record.UnsupportedExtension, "the server selected a pre-shared key that was not offered")
+			}
 		default:
 			return nil, fault(record.UnsupportedExtension, "the server sent %s, which was not offered", handshake.ExtensionName(e.Type))
 		}
@@ -234,21 +267,35 @@ func (c *Client) ProcessServerHello(sh *handshake.ServerHello) (*KeyExchange, er
 	if err != nil {
 		return nil, err
 	}
-	var keys *HandshakeKeys
-	if c.retried {
-		suite, ok := keysched.SuiteByID(sh.CipherSuite)
-		if !ok {
-			return nil, fmt.Errorf("tls13: cipher suite %#04x has no key schedule", sh.CipherSuite)
+	suite, ok := keysched.SuiteByID(sh.CipherSuite)
+	if !ok {
+		return nil, fmt.Errorf("tls13: cipher suite %#04x has no key schedule", sh.CipherSuite)
+	}
+
+	// A server that accepts the ticket names it; one that does not goes on
+	// with a full handshake, and the PSK plays no part.
+	var psk []byte
+	if sh.SelectedIdentity != nil {
+		if *sh.SelectedIdentity != 0 {
+			return nil, fault(record.IllegalParameter, "the server selected identity %d of 1", *sh.SelectedIdentity)
 		}
-		tx := keysched.NewTranscript(suite)
+		if c.session == nil {
+			return nil, fault(record.IllegalParameter, "the server selected a pre-shared key and none was offered")
+		}
+		offered, ok := keysched.SuiteByID(c.session.Suite)
+		if !ok || offered.HashLen() != suite.HashLen() {
+			return nil, fault(record.IllegalParameter, "the cipher suite does not use the hash of the PSK")
+		}
+		psk = c.session.PSK
+	}
+	tx := keysched.NewTranscript(suite)
+	if c.retried {
 		tx.Add(c.firstRaw)
 		tx.ReplaceWithMessageHash()
 		tx.Add(c.hrrRaw)
-		tx.Add(c.raw)
-		keys, err = deriveHandshakeKeysFrom(suite, secret, tx, msg.Raw)
-	} else {
-		keys, err = deriveHandshakeKeys(sh.CipherSuite, secret, c.raw, msg.Raw)
 	}
+	tx.Add(c.raw)
+	keys, err := deriveHandshakeKeysFrom(suite, psk, secret, tx, msg.Raw)
 	if err != nil {
 		return nil, err
 	}
@@ -262,6 +309,7 @@ func (c *Client) ProcessServerHello(sh *handshake.ServerHello) (*KeyExchange, er
 		ServerShare:  sh.KeyShare.Data,
 		SharedSecret: secret,
 		Keys:         keys,
+		Resumed:      psk != nil,
 	}, nil
 }
 
@@ -323,6 +371,8 @@ func (c *Client) Retry(hrr *handshake.ServerHello) (*Client, error) {
 	second.Extensions = nil
 	for _, e := range c.Hello.Extensions {
 		switch e.Type {
+		case handshake.ExtPreSharedKey:
+			// Offered again below, with a binder over the new transcript.
 		case handshake.ExtKeyShare:
 			second.Extensions = append(second.Extensions, handshake.KeyShareExtension(keyShares...))
 		default:
@@ -332,7 +382,29 @@ func (c *Client) Retry(hrr *handshake.ServerHello) (*Client, error) {
 	if len(hrr.Cookie) > 0 {
 		second.Extensions = append(second.Extensions, handshake.CookieExtension(hrr.Cookie))
 	}
-	body, err := second.Marshal()
+	hrrMsg, err := hrr.Message()
+	if err != nil {
+		return nil, err
+	}
+
+	// The PSK is offered again if its hash is the one the request chose; the
+	// binder covers the transcript as it now stands: the first hello replaced
+	// by its hash, the request, and this hello up to its binders.
+	session := c.session
+	if session != nil {
+		if offered, ok := keysched.SuiteByID(session.Suite); !ok || !contains(c.suites, hrr.CipherSuite) || offered.HashLen() != hashLenOf(hrr.CipherSuite) {
+			session = nil
+		}
+	}
+	var prefix *keysched.Transcript
+	if session != nil {
+		suite, _ := keysched.SuiteByID(hrr.CipherSuite)
+		prefix = keysched.NewTranscript(suite)
+		prefix.Add(c.raw)
+		prefix.ReplaceWithMessageHash()
+		prefix.Add(hrrMsg.Raw)
+	}
+	body, err := withBinder(&second, session, c.pskAge, prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -344,12 +416,9 @@ func (c *Client) Retry(hrr *handshake.ServerHello) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	hrrMsg, err := hrr.Message()
-	if err != nil {
-		return nil, err
-	}
 	return &Client{
 		Hello: hello, suites: c.suites, sent: sent, finish: finish, raw: msg.Raw, log: c.log,
+		session: session, pskAge: c.pskAge,
 		retried: true, firstRaw: c.raw, hrrRaw: hrrMsg.Raw, hrrSuite: hrr.CipherSuite,
 	}, nil
 }
@@ -370,4 +439,53 @@ func groupNames(groups []uint16) string {
 		names = append(names, handshake.GroupName(g))
 	}
 	return strings.Join(names, ", ")
+}
+
+func hashLenOf(suiteID uint16) int {
+	s, ok := keysched.SuiteByID(suiteID)
+	if !ok {
+		return 0
+	}
+	return s.HashLen()
+}
+
+// withBinder marshals a ClientHello, offering a session if there is one: the
+// pre_shared_key extension goes last with zeros for its binder, the binder is
+// computed over the message up to it, and the real value is written in its
+// place. prefix is the transcript that comes before the hello, after a
+// HelloRetryRequest, or nil.
+func withBinder(ch *handshake.ClientHello, session *Session, age uint32, prefix *keysched.Transcript) ([]byte, error) {
+	if session == nil {
+		return ch.Marshal()
+	}
+	suite, ok := keysched.SuiteByID(session.Suite)
+	if !ok {
+		return nil, fmt.Errorf("tls13: cipher suite %#04x has no key schedule", session.Suite)
+	}
+	zero := [][]byte{make([]byte, suite.HashLen())}
+	withPSK := *ch
+	withPSK.Extensions = append(append([]handshake.Extension(nil), ch.Extensions...),
+		handshake.PreSharedKeyExtension([]handshake.PSKIdentity{{Identity: session.Ticket, ObfuscatedAge: age}}, zero))
+	body, err := withPSK.Marshal()
+	if err != nil {
+		return nil, err
+	}
+	raw := record.Message{Type: record.ClientHello, Body: body}.Marshal()
+	bk, err := keysched.BinderKey(suite, session.PSK)
+	if err != nil {
+		return nil, err
+	}
+	var tx *keysched.Transcript
+	if prefix != nil {
+		tx = prefix.Clone()
+	} else {
+		tx = keysched.NewTranscript(suite)
+	}
+	tx.Add(handshake.TruncateAtBinders(raw, zero))
+	binder, err := keysched.Binder(suite, bk, tx.Sum())
+	if err != nil {
+		return nil, err
+	}
+	copy(body[len(body)-len(binder):], binder)
+	return body, nil
 }

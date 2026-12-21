@@ -2,9 +2,12 @@ package tls13
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"time"
 
 	"github.com/Vasant18/Envelope/handshake"
 	"github.com/Vasant18/Envelope/keysched"
@@ -31,6 +34,9 @@ func (c *Conn) serverHandshake() error {
 	if cfg.ClientAuth != NoClientCert && len(cfg.ClientRoots) == 0 {
 		return errors.New("tls13: the server asks for client certificates but has no ClientRoots to check them against")
 	}
+	if cfg.SessionTickets && len(cfg.TicketKeys) == 0 {
+		return errors.New("tls13: SessionTickets needs at least one of TicketKeys")
+	}
 	hs, err := serveKeyExchange(c.rd, c.wr, cfg)
 	if err != nil {
 		return err
@@ -43,6 +49,7 @@ func (c *Conn) serverHandshake() error {
 	}
 
 	keys, neg := hs.Keys, hs.Negotiated
+	resumed := hs.Resumption != nil
 	clientHS, serverHS, err := keys.Protectors()
 	if err != nil {
 		return fail(err)
@@ -67,7 +74,7 @@ func (c *Conn) serverHandshake() error {
 
 	// Mutual TLS: ask for the client's certificate right after
 	// EncryptedExtensions, with the signature schemes this side can check.
-	askForCertificate := cfg.ClientAuth != NoClientCert
+	askForCertificate := cfg.ClientAuth != NoClientCert && !resumed
 	if askForCertificate {
 		req, err := (&handshake.CertificateRequest{Extensions: []handshake.Extension{handshake.SignatureAlgorithmsExtension(signatureAlgorithms...)}}).Message()
 		if err != nil {
@@ -77,25 +84,30 @@ func (c *Conn) serverHandshake() error {
 		flight = append(flight, req)
 	}
 
-	entries := make([]handshake.CertificateEntry, len(id.Chain))
-	for i, der := range id.Chain {
-		entries[i] = handshake.CertificateEntry{DER: der}
-	}
-	cert, err := (&handshake.Certificate{Chain: entries}).Message()
-	if err != nil {
-		return fail(err)
-	}
-	tx.Add(cert.Raw)
+	// A resumed handshake proves who the server is with the PSK and the
+	// Finished, and has no certificate of its own to send.
+	if !resumed {
+		entries := make([]handshake.CertificateEntry, len(id.Chain))
+		for i, der := range id.Chain {
+			entries[i] = handshake.CertificateEntry{DER: der}
+		}
+		cert, err := (&handshake.Certificate{Chain: entries}).Message()
+		if err != nil {
+			return fail(err)
+		}
+		tx.Add(cert.Raw)
 
-	sig, err := Sign(nil, id.Key, neg.Signature, SignedContent(true, tx.Sum()))
-	if err != nil {
-		return fail(err)
+		sig, err := Sign(nil, id.Key, neg.Signature, SignedContent(true, tx.Sum()))
+		if err != nil {
+			return fail(err)
+		}
+		cv, err := (&handshake.CertificateVerify{Scheme: neg.Signature, Signature: sig}).Message()
+		if err != nil {
+			return fail(err)
+		}
+		tx.Add(cv.Raw)
+		flight = append(flight, cert, cv)
 	}
-	cv, err := (&handshake.CertificateVerify{Scheme: neg.Signature, Signature: sig}).Message()
-	if err != nil {
-		return fail(err)
-	}
-	tx.Add(cv.Raw)
 
 	finishedKey, err := keysched.FinishedKey(keys.Suite, keys.ServerSecret)
 	if err != nil {
@@ -104,7 +116,7 @@ func (c *Conn) serverHandshake() error {
 	fin := handshake.FinishedMessage(keysched.FinishedVerifyData(keys.Suite, finishedKey, tx.Sum()))
 	tx.Add(fin.Raw)
 
-	flight = append(flight, cert, cv, fin)
+	flight = append(flight, fin)
 	if err := record.NewMessageWriter(c.wr).Write(flight...); err != nil {
 		return err
 	}
@@ -211,7 +223,7 @@ func (c *Conn) serverHandshake() error {
 
 	c.prd = record.NewProtectedReader(c.rd, clientAppProt)
 	c.startTraffic(keys.Suite, serverApp, clientApp, hs.ClientHello.Random[:], cfg.KeyLog, cfg.KeyUpdateAfter)
-	c.state.Store(&ConnectionState{
+	state := &ConnectionState{
 		Version:           handshake.VersionTLS13,
 		CipherSuite:       neg.Suite,
 		Group:             neg.Group,
@@ -220,8 +232,72 @@ func (c *Conn) serverHandshake() error {
 		ALPN:              neg.ALPN,
 		ClientRandom:      hs.ClientHello.Random,
 		HelloRetryRequest: hs.Retried,
+		Resumed:           resumed,
 		PeerCertificates:  peer,
 		VerifiedChain:     verified,
-	})
+	}
+	var peerDER [][]byte
+	if resumed {
+		state.SignatureScheme = 0
+		for _, der := range hs.Resumption.state.PeerCerts {
+			if cert, err := x509.ParseCertificate(der); err == nil {
+				state.PeerCertificates = append(state.PeerCertificates, cert)
+			}
+		}
+		peerDER = hs.Resumption.state.PeerCerts
+	}
+	for _, cert := range peer {
+		peerDER = append(peerDER, cert.Raw)
+	}
+	c.recordHandshakeStats(state)
+	c.state.Store(state)
+
+	// Tickets for a later handshake, if the config has them on and the client
+	// said it could use one.
+	if cfg.SessionTickets && contains(hs.ClientHello.PSKModes, pskDHEKE) {
+		res, err := keys.Schedule.ResumptionMaster(tx.Sum())
+		if err != nil {
+			return fail(err)
+		}
+		if err := c.sendTickets(cfg, keys.Suite, res, hs.ClientHello.ServerName, neg.ALPN, peerDER); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// sendTickets gives the client a session ticket under the application keys.
+func (c *Conn) sendTickets(cfg *ServerConfig, suite keysched.Suite, resumptionMaster []byte, serverName, alpn string, peerDER [][]byte) error {
+	// The identity of an authenticated client is kept in the ticket; a chain
+	// too big for that is not resumed.
+	total := 0
+	for _, der := range peerDER {
+		total += len(der)
+	}
+	if len(peerDER) > 255 || total > 16<<10 {
+		return nil
+	}
+	nonce := []byte{0}
+	psk, err := keysched.ResumptionPSK(suite, resumptionMaster, nonce)
+	if err != nil {
+		return err
+	}
+	var ageAdd [4]byte
+	if _, err := io.ReadFull(rand.Reader, ageAdd[:]); err != nil {
+		return err
+	}
+	add := uint32(ageAdd[0])<<24 | uint32(ageAdd[1])<<16 | uint32(ageAdd[2])<<8 | uint32(ageAdd[3])
+	life := cfg.ticketLifetime()
+	ticket, err := sealTicket(cfg.TicketKeys, &sessionState{
+		Suite: suite.ID, PSK: psk, Created: cfg.now(), AgeAdd: add, ServerName: serverName, ALPN: alpn, PeerCerts: peerDER,
+	})
+	if err != nil {
+		return err
+	}
+	msg, err := (&handshake.NewSessionTicket{Lifetime: uint32(life / time.Second), AgeAdd: add, Nonce: nonce, Ticket: ticket}).Message()
+	if err != nil {
+		return err
+	}
+	_, err = c.wr.Write(record.Handshake, msg.Raw)
+	return err
 }

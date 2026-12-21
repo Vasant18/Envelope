@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Vasant18/Envelope/aead"
+	"github.com/Vasant18/Envelope/handshake"
 	"github.com/Vasant18/Envelope/keysched"
 	"github.com/Vasant18/Envelope/record"
 )
@@ -33,6 +34,18 @@ type ConnectionState struct {
 	// HelloRetryRequest says the server asked the client to send its hello
 	// again, with a key share for another group.
 	HelloRetryRequest bool
+
+	// Resumed says the handshake used a session ticket: it had no Certificate
+	// and no CertificateVerify, and the peer's certificates are those of the
+	// session it resumed.
+	Resumed bool
+
+	// What the handshake cost: bytes read and written on the connection from
+	// the first byte to the last of the handshake (session tickets that
+	// follow it are not counted), and the time it took.
+	HandshakeBytesIn  uint64
+	HandshakeBytesOut uint64
+	HandshakeTime     time.Duration
 
 	// PeerCertificates is the chain the other side sent, leaf first, and
 	// VerifiedChain the path from the leaf to a trusted certificate; both are
@@ -82,6 +95,36 @@ type Conn struct {
 	writeErr    error  // sticky
 
 	closed atomic.Bool
+
+	// What a client needs to turn a ticket into a session.
+	resumptionMaster []byte
+
+	bytesIn, bytesOut atomic.Uint64
+	handshakeStart    time.Time
+}
+
+// meter counts the bytes that go through a connection, for the handshake's
+// cost. The record layer reads and writes through it.
+type meter struct {
+	net.Conn
+	c *Conn
+}
+
+func (m *meter) Read(p []byte) (int, error) {
+	n, err := m.Conn.Read(p)
+	m.c.bytesIn.Add(uint64(n))
+	return n, err
+}
+
+func (m *meter) Write(p []byte) (int, error) {
+	n, err := m.Conn.Write(p)
+	m.c.bytesOut.Add(uint64(n))
+	return n, err
+}
+
+func (c *Conn) recordHandshakeStats(st *ConnectionState) {
+	st.HandshakeBytesIn, st.HandshakeBytesOut = c.bytesIn.Load(), c.bytesOut.Load()
+	st.HandshakeTime = time.Since(c.handshakeStart)
 }
 
 // Server wraps a connection for the server side. The handshake has not
@@ -89,8 +132,8 @@ type Conn struct {
 // at accept time. Deadlines set on the underlying connection bound it.
 func Server(conn net.Conn, cfg *ServerConfig) *Conn {
 	c := &Conn{conn: conn, cfg: cfg.withDefaults()}
-	c.rd = record.NewReader(conn)
-	c.wr = record.NewWriter(conn)
+	c.rd = record.NewReader(&meter{conn, c})
+	c.wr = record.NewWriter(&meter{conn, c})
 	return c
 }
 
@@ -98,8 +141,8 @@ func Server(conn net.Conn, cfg *ServerConfig) *Conn {
 // first use.
 func ClientConn(conn net.Conn, cfg *ClientConfig) *Conn {
 	c := &Conn{conn: conn, ccfg: cfg, isClient: true}
-	c.rd = record.NewReader(conn)
-	c.wr = record.NewWriter(conn)
+	c.rd = record.NewReader(&meter{conn, c})
+	c.wr = record.NewWriter(&meter{conn, c})
 	return c
 }
 
@@ -107,6 +150,7 @@ func ClientConn(conn net.Conn, cfg *ClientConfig) *Conn {
 // Every later call returns the same result.
 func (c *Conn) Handshake() error {
 	c.hsOnce.Do(func() {
+		c.handshakeStart = time.Now()
 		// A handshake timeout is a deadline that is set only if the time runs
 		// out, so a deadline the caller set is never replaced.
 		var timer *time.Timer
@@ -428,8 +472,7 @@ func (l *listener) Accept() (net.Conn, error) {
 }
 
 // postHandshake takes handshake messages that arrive after the handshake: a
-// client receives the tickets a server sends (read and dropped; resumption is
-// a later part), and either side may receive a KeyUpdate. Anything else is
+// client receives the tickets a server sends (kept in its session cache), and either side may receive a KeyUpdate. Anything else is
 // out of place.
 func (c *Conn) postHandshake(fragment []byte) error {
 	if len(fragment) == 0 {
@@ -446,6 +489,9 @@ func (c *Conn) postHandshake(fragment []byte) error {
 	for i, m := range msgs {
 		switch {
 		case c.ccfg != nil && m.Type == record.NewSessionTicket:
+			if err := c.takeTicket(m); err != nil {
+				return err
+			}
 		case m.Type == record.KeyUpdate:
 			// Nothing may follow it under the old key: not another message,
 			// and not the start of one.
@@ -493,5 +539,44 @@ func (c *Conn) readKeyUpdate(m record.Message) error {
 		}
 		return c.keyUpdateLocked(false)
 	}
+	return nil
+}
+
+// takeTicket turns a NewSessionTicket into a session in the cache, if the
+// client has one.
+func (c *Conn) takeTicket(m record.Message) error {
+	nst, err := handshake.ParseNewSessionTicket(m.Body)
+	if err != nil {
+		return err
+	}
+	cfg := c.ccfg
+	if cfg.SessionCache == nil || cfg.ServerName == "" || nst.Lifetime == 0 || c.resumptionMaster == nil {
+		return nil
+	}
+	st := c.state.Load()
+	suite, ok := keysched.SuiteByID(st.CipherSuite)
+	if !ok {
+		return nil
+	}
+	psk, err := keysched.ResumptionPSK(suite, c.resumptionMaster, nst.Nonce)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	if cfg.Now != nil {
+		now = cfg.Now()
+	}
+	cfg.SessionCache.Put(cfg.ServerName, &Session{
+		ServerName:       cfg.ServerName,
+		Suite:            st.CipherSuite,
+		PSK:              psk,
+		Ticket:           nst.Ticket,
+		AgeAdd:           nst.AgeAdd,
+		Lifetime:         min(time.Duration(nst.Lifetime)*time.Second, MaxTicketLifetime),
+		Created:          now,
+		ALPN:             st.ALPN,
+		PeerCertificates: st.PeerCertificates,
+		VerifiedChain:    st.VerifiedChain,
+	})
 	return nil
 }

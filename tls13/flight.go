@@ -2,6 +2,7 @@ package tls13
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,10 @@ type ServerHandshake struct {
 
 	// Retried is set if the server sent a HelloRetryRequest.
 	Retried bool
+
+	// Resumption is set if the client's ticket was accepted; the handshake
+	// then has no Certificate and no CertificateVerify.
+	Resumption *Resumption
 }
 
 // ServeKeyExchange is the first server flight: it reads the ClientHello from
@@ -124,7 +129,6 @@ func serveKeyExchange(rd *record.Reader, wr *record.Writer, cfg *ServerConfig) (
 			alert(err)
 			return &ServerHandshake{ClientHello: ch2}, err
 		}
-		tx.Add(msg2.Raw)
 		retried = true
 		ch, msg = ch2, msg2
 		neg, secondErr = Negotiate(ch, cfg)
@@ -140,21 +144,38 @@ func serveKeyExchange(rd *record.Reader, wr *record.Writer, cfg *ServerConfig) (
 		return &ServerHandshake{ClientHello: ch}, err
 	}
 
+	// A ticket the client offers and this server can open resumes the session:
+	// the PSK joins the key schedule and the ServerHello says which identity.
+	var psk []byte
+	if cfg.SessionTickets {
+		res, err := tryResume(cfg, ch, msg.Raw, tx, neg)
+		if err != nil {
+			alert(err)
+			return &ServerHandshake{ClientHello: ch}, err
+		}
+		if res != nil {
+			neg.Resumption, psk = res, res.state.PSK
+			neg.Suite, neg.Hello.CipherSuite = res.state.Suite, res.state.Suite
+			neg.Hello.Extensions = append([]handshake.Extension{handshake.SelectedIdentityExtension(uint16(res.Index))}, neg.Hello.Extensions...)
+		}
+	}
 	out, err := neg.Hello.Message()
 	if err != nil {
 		return &ServerHandshake{ClientHello: ch}, err
 	}
-	var keys *HandshakeKeys
-	if retried {
-		suite, _ := keysched.SuiteByID(neg.Suite)
-		keys, err = deriveHandshakeKeysFrom(suite, neg.SharedSecret, tx, out.Raw)
-	} else {
-		keys, err = deriveHandshakeKeys(neg.Suite, neg.SharedSecret, msg.Raw, out.Raw)
+	suite, ok := keysched.SuiteByID(neg.Suite)
+	if !ok {
+		return &ServerHandshake{ClientHello: ch}, fmt.Errorf("tls13: cipher suite %#04x has no key schedule", neg.Suite)
 	}
+	if !retried {
+		tx = keysched.NewTranscript(suite)
+	}
+	tx.Add(msg.Raw)
+	keys, err := deriveHandshakeKeysFrom(suite, psk, neg.SharedSecret, tx, out.Raw)
 	if err != nil {
 		return &ServerHandshake{ClientHello: ch}, err
 	}
-	hs := &ServerHandshake{ClientHello: ch, Negotiated: neg, Keys: keys, Retried: retried}
+	hs := &ServerHandshake{ClientHello: ch, Negotiated: neg, Keys: keys, Retried: retried, Resumption: neg.Resumption}
 	if err := logHandshakeKeys(cfg.KeyLog, ch.Random[:], keys); err != nil {
 		return hs, err
 	}
@@ -242,3 +263,65 @@ func shouldAlert(err error) bool {
 	var retry *RetryRequiredError
 	return errors.As(err, &re) || errors.As(err, &ce) || errors.As(err, &retry)
 }
+
+// tryResume looks through the identities a client offered for a ticket this
+// server can open and trusts. It returns nil when the handshake is to be full:
+// no ticket, one that cannot be opened or has expired, one for another name or
+// protocol, or one that needs something this server cannot give. A ticket that
+// opens but whose binder is wrong is not a reason to fall back: the client
+// does not hold the PSK, and the handshake ends with decrypt_error.
+//
+// prefix is the transcript so far when a HelloRetryRequest came first, or nil;
+// the binder covers it and the second ClientHello up to its binders.
+func tryResume(cfg *ServerConfig, ch *handshake.ClientHello, raw []byte, prefix *keysched.Transcript, neg *Negotiated) (*Resumption, error) {
+	if len(ch.PSKIdentities) == 0 {
+		return nil, nil
+	}
+	if !ch.Has(handshake.ExtPSKKeyExchangeModes) {
+		return nil, &record.Error{Alert: record.MissingExtension, Reason: "pre_shared_key without psk_key_exchange_modes"}
+	}
+	if !contains(ch.PSKModes, pskDHEKE) {
+		return nil, nil
+	}
+	now := cfg.now()
+	for i, id := range ch.PSKIdentities {
+		state, ok := cfg.openTicket(id.Identity)
+		if !ok {
+			continue
+		}
+		age := now.Sub(state.Created)
+		suite, known := keysched.SuiteByID(state.Suite)
+		switch {
+		case age < 0 || age >= cfg.ticketLifetime():
+		case !known || !contains(ch.CipherSuites, state.Suite) || !contains(cfg.CipherSuites, state.Suite):
+		case state.ServerName != ch.ServerName || state.ALPN != neg.ALPN:
+		case cfg.ClientAuth == RequireClientCert && len(state.PeerCerts) == 0:
+		case prefix != nil && prefix.Size() != suite.HashLen():
+		default:
+			bk, err := keysched.BinderKey(suite, state.PSK)
+			if err != nil {
+				return nil, err
+			}
+			var tx *keysched.Transcript
+			if prefix != nil {
+				tx = prefix.Clone()
+			} else {
+				tx = keysched.NewTranscript(suite)
+			}
+			tx.Add(handshake.TruncateAtBinders(raw, ch.PSKBinders))
+			want, err := keysched.Binder(suite, bk, tx.Sum())
+			if err != nil {
+				return nil, err
+			}
+			if !hmac.Equal(want, ch.PSKBinders[i]) {
+				return nil, &record.Error{Alert: record.DecryptError, Reason: "the PSK binder does not match"}
+			}
+			return &Resumption{Index: i, state: state}, nil
+		}
+	}
+	return nil, nil
+}
+
+// pskDHEKE is the PSK key exchange mode that mixes a fresh (EC)DHE secret into
+// a resumed handshake; it is the only one this code does.
+const pskDHEKE = 1

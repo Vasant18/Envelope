@@ -264,7 +264,7 @@ func TestServerNameIsNotSentForAnAddress(t *testing.T) {
 	}
 }
 
-func TestTicketsAfterTheHandshakeAreReadAndDropped(t *testing.T) {
+func TestTicketsAreReadAndIgnoredWithoutASessionCache(t *testing.T) {
 	ca, ids := testPKI(t)
 	a, b := net.Pipe()
 	a.SetDeadline(time.Now().Add(10 * time.Second))
@@ -282,7 +282,11 @@ func TestTicketsAfterTheHandshakeAreReadAndDropped(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	ticket := record.Message{Type: record.NewSessionTicket, Body: bytes.Repeat([]byte{1}, 200)}.Marshal()
+	nst, err := (&handshake.NewSessionTicket{Lifetime: 3600, Nonce: []byte{0}, Ticket: bytes.Repeat([]byte{1}, 150)}).Message()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := nst.Raw
 	go func() {
 		// A ticket split over two records, then data.
 		srv.wr.Write(record.Handshake, ticket[:90])

@@ -118,7 +118,7 @@ func TestKeyScheduleAfterAHelloRetryRequestMatchesRFC8448(t *testing.T) {
 	tx.ReplaceWithMessageHash()
 	tx.Add(tr.HelloRetryRequest)
 	tx.Add(tr.ClientHello2)
-	keys, err := deriveHandshakeKeysFrom(suite, secret, tx, tr.ServerHello)
+	keys, err := deriveHandshakeKeysFrom(suite, nil, secret, tx, tr.ServerHello)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestKeyScheduleAfterAHelloRetryRequestMatchesRFC8448(t *testing.T) {
 	for _, m := range [][]byte{tr.ClientHello1, tr.HelloRetryRequest, tr.ClientHello2} {
 		plain.Add(m)
 	}
-	wrong, _ := deriveHandshakeKeysFrom(suite, secret, plain, tr.ServerHello)
+	wrong, _ := deriveHandshakeKeysFrom(suite, nil, secret, plain, tr.ServerHello)
 	if bytes.Equal(wrong.ClientSecret, tr.ClientHandshakeTraffic.Expanded) {
 		t.Error("the transcript without message_hash gives the RFC's keys")
 	}

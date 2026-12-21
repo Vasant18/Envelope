@@ -162,51 +162,60 @@ func (c *Conn) clientHandshake() error {
 	}
 	tx.Add(m.Raw)
 
-	// An optional CertificateRequest, then the Certificate.
-	if m, err = next(); err != nil {
-		return err
-	}
+	// A resumed handshake goes from EncryptedExtensions to Finished: the
+	// certificates are the ones of the session being resumed.
 	var request *handshake.CertificateRequest
-	if m.Type == record.CertificateRequest {
-		if request, err = handshake.ParseCertificateRequest(m.Body); err != nil {
-			return fail(err)
-		}
-		tx.Add(m.Raw)
+	var peer, verified []*x509.Certificate
+	var scheme uint16
+	if kx.Resumed {
+		peer, verified = cl.session.PeerCertificates, cl.session.VerifiedChain
+	} else {
+		// An optional CertificateRequest, then the Certificate.
 		if m, err = next(); err != nil {
 			return err
 		}
-	}
-	if m.Type != record.Certificate {
-		return unexpected(m, "the server's Certificate")
-	}
-	cm, err := handshake.ParseCertificate(m.Body)
-	if err != nil {
-		return fail(err)
-	}
-	if len(cm.Context) != 0 {
-		return fail(&record.Error{Alert: record.IllegalParameter, Reason: "a server's certificate_request_context is not empty"})
-	}
-	if len(cm.Chain) == 0 {
-		return fail(&record.Error{Alert: record.DecodeError, Reason: "the server sent no certificate"})
-	}
-	peer, verified, err := checkPeerChain(cm, cfg.Roots, cfg.Now, x509.ExtKeyUsageServerAuth, cfg.ServerName, cfg.InsecureSkipVerify)
-	if err != nil {
-		return fail(err)
-	}
-	tx.Add(m.Raw)
+		if m.Type == record.CertificateRequest {
+			if request, err = handshake.ParseCertificateRequest(m.Body); err != nil {
+				return fail(err)
+			}
+			tx.Add(m.Raw)
+			if m, err = next(); err != nil {
+				return err
+			}
+		}
+		if m.Type != record.Certificate {
+			return unexpected(m, "the server's Certificate")
+		}
+		cm, err := handshake.ParseCertificate(m.Body)
+		if err != nil {
+			return fail(err)
+		}
+		if len(cm.Context) != 0 {
+			return fail(&record.Error{Alert: record.IllegalParameter, Reason: "a server's certificate_request_context is not empty"})
+		}
+		if len(cm.Chain) == 0 {
+			return fail(&record.Error{Alert: record.DecodeError, Reason: "the server sent no certificate"})
+		}
+		peer, verified, err = checkPeerChain(cm, cfg.Roots, cfg.Now, x509.ExtKeyUsageServerAuth, cfg.ServerName, cfg.InsecureSkipVerify)
+		if err != nil {
+			return fail(err)
+		}
+		tx.Add(m.Raw)
 
-	// CertificateVerify: the server proves it holds the certificate's key.
-	if m, err = next(); err != nil {
-		return err
+		// CertificateVerify: the server proves it holds the certificate's key.
+		if m, err = next(); err != nil {
+			return err
+		}
+		if m.Type != record.CertificateVerify {
+			return unexpected(m, "the server's CertificateVerify")
+		}
+		if err := checkCertificateVerify(m, peer[0], true, tx.Sum()); err != nil {
+			return fail(err)
+		}
+		cv, _ := handshake.ParseCertificateVerify(m.Body)
+		scheme = cv.Scheme
+		tx.Add(m.Raw)
 	}
-	if m.Type != record.CertificateVerify {
-		return unexpected(m, "the server's CertificateVerify")
-	}
-	if err := checkCertificateVerify(m, peer[0], true, tx.Sum()); err != nil {
-		return fail(err)
-	}
-	cv, _ := handshake.ParseCertificateVerify(m.Body)
-	tx.Add(m.Raw)
 
 	// Finished: the server proves it saw the same handshake.
 	if m, err = next(); err != nil {
@@ -315,15 +324,22 @@ func (c *Conn) clientHandshake() error {
 		Version:           handshake.VersionTLS13,
 		CipherSuite:       kx.Suite,
 		Group:             kx.Group,
-		SignatureScheme:   cv.Scheme,
+		SignatureScheme:   scheme,
 		ServerName:        cfg.ServerName,
 		ALPN:              ee.ALPN,
 		ClientRandom:      cl.Hello.Random,
 		HelloRetryRequest: cl.retried,
+		Resumed:           kx.Resumed,
 		PeerCertificates:  peer,
 		VerifiedChain:     verified,
 	}
+	c.recordHandshakeStats(state)
 	c.state.Store(state)
+	res, err := keys.Schedule.ResumptionMaster(tx.Sum())
+	if err != nil {
+		return fail(err)
+	}
+	c.resumptionMaster = res
 	return nil
 }
 

@@ -41,6 +41,18 @@ type ServerConfig struct {
 	// selection, unchanged.
 	ExtraExtensions []handshake.Extension
 
+	// SessionTickets turns resumption on: after a handshake the server gives
+	// the client a ticket, sealed under TicketKeys, and accepts it in a later
+	// handshake, which then needs no certificate and no signature. TicketKeys
+	// is required with it (NewTicketKey makes one); the first key seals new
+	// tickets and every key opens old ones.
+	SessionTickets bool
+	TicketKeys     []TicketKey
+
+	// TicketLifetime is how long a ticket is good for; the default is 24 hours
+	// and the most the protocol allows is 7 days.
+	TicketLifetime time.Duration
+
 	// HandshakeTimeout bounds the handshake: if it has not finished by then,
 	// the connection's deadline is set to the past and the handshake fails
 	// with a timeout. A deadline the caller set is left alone until then.
@@ -69,6 +81,10 @@ type ServerConfig struct {
 	// the format Wireshark reads.
 	KeyLog *keysched.KeyLog
 
+	// ticketOpen, in tests, stands in for opening a ticket: a recorded
+	// handshake carries tickets this server did not seal.
+	ticketOpen func(ticket []byte) (*sessionState, bool)
+
 	// Rand is the source of the server random and of the key exchange
 	// private key; the default is crypto/rand. Tests use a fixed one to
 	// replay a recorded handshake.
@@ -92,8 +108,9 @@ type Negotiated struct {
 	Hello        *handshake.ServerHello
 	Suite        uint16
 	Group        uint16
-	ALPN         string // the selected application protocol, if any
-	Signature    uint16 // the signature scheme for CertificateVerify; zero without an identity
+	ALPN         string      // the selected application protocol, if any
+	Signature    uint16      // the signature scheme for CertificateVerify; zero without an identity
+	Resumption   *Resumption // set when the client's ticket was accepted
 	ClientShare  []byte
 	ServerShare  []byte
 	SharedSecret []byte
@@ -236,6 +253,34 @@ func selectALPN(server []string, offered [][]byte) (string, error) {
 		}
 	}
 	return "", &record.Error{Alert: record.NoApplicationProtocol, Reason: "the client offers no application protocol this server speaks"}
+}
+
+// Resumption is a client's ticket that the server accepted.
+type Resumption struct {
+	Index int // which of the client's identities
+	state *sessionState
+}
+
+func (c *ServerConfig) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+func (c *ServerConfig) ticketLifetime() time.Duration {
+	l := c.TicketLifetime
+	if l <= 0 {
+		l = 24 * time.Hour
+	}
+	return min(l, MaxTicketLifetime)
+}
+
+func (c *ServerConfig) openTicket(ticket []byte) (*sessionState, bool) {
+	if c.ticketOpen != nil {
+		return c.ticketOpen(ticket)
+	}
+	return openTicket(c.TicketKeys, ticket)
 }
 
 // pick returns the first of the server's preferences the client also offered.
