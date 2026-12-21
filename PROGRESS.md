@@ -342,9 +342,9 @@ Checked:
   secrets, on both code paths; its second ClientHello and its request accepted;
 - Go's and OpenSSL's clients and servers through a retry and through key updates,
   with key logs equal; 200 round trips with updates every few records for every suite;
-- 21 bad retry messages and 7 bad KeyUpdates, a property test of the resumable
+- 22 bad retry messages and 7 bad KeyUpdates, a property test of the resumable
   reader, timeouts in the middle of a header and a body;
-- 40 planted bugs, all caught; four needed new tests;
+- 27 planted bugs, all caught; four needed new tests;
 - findings: a server's second ServerHello keeping the request's suite cannot be
   reached from its own code; the first reader lost bytes at a timeout; OpenSSL's
   `s_client` only reads its `K` and `k` command lines when its input arrives slowly

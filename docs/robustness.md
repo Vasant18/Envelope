@@ -148,11 +148,11 @@ the middle of a conversation.
   server's check.
 - Go's TLS 1.3 client and server and OpenSSL's `s_client` and `s_server` through a
   retry in both directions, key logs equal; the same through key updates.
-- Twenty-one bad requests and second hellos, each with the alert the RFC names;
+- Twenty-two bad requests and second hellos, each with the alert the RFC names;
   seven bad KeyUpdates.
 - A property test of the resumable reader, and connection tests of timeouts in every
   part of a record.
-- Planted bugs: 40 deliberate mistakes in this part, one at a time: the
+- Planted bugs: 27 deliberate mistakes in this part, one at a time: the
   message_hash replacement left out on either side, a second request allowed, the
   group check or the random check dropped, a cookie not echoed, a second dummy
   record sent, a key counter not reset, the update limit off by two, the read
