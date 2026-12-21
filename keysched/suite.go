@@ -56,6 +56,9 @@ func (t *Transcript) Add(message []byte) { t.h.Write(message) }
 // Sum is the hash of everything added so far. It does not end the transcript.
 func (t *Transcript) Sum() []byte { return t.h.Sum(nil) }
 
+// Size is the length of the hash the transcript uses.
+func (t *Transcript) Size() int { return t.h.Size() }
+
 // Clone is a copy of the transcript that goes its own way: a binder is the
 // hash of the transcript so far plus a ClientHello that is not yet complete,
 // which must not become part of the transcript itself.
