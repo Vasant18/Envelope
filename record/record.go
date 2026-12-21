@@ -1,0 +1,214 @@
+// Package record is the TLS record layer: the 5-byte frame every TLS byte
+// travels in. It cuts a byte stream into records, checks each header before
+// reading the body, and fragments outgoing data. Encryption (record
+// protection) is layered on top of it later; this package only frames.
+package record
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+)
+
+// ContentType says what a record's fragment is. On the wire it is the first
+// byte of every record.
+type ContentType uint8
+
+const (
+	ChangeCipherSpec ContentType = 20
+	Alert            ContentType = 21
+	Handshake        ContentType = 22
+	ApplicationData  ContentType = 23
+)
+
+func (t ContentType) String() string {
+	switch t {
+	case ChangeCipherSpec:
+		return "change_cipher_spec"
+	case Alert:
+		return "alert"
+	case Handshake:
+		return "handshake"
+	case ApplicationData:
+		return "application_data"
+	}
+	return fmt.Sprintf("content_type(%d)", uint8(t))
+}
+
+// Valid reports whether t is one of the four types TLS 1.3 defines.
+func (t ContentType) Valid() bool {
+	return t >= ChangeCipherSpec && t <= ApplicationData
+}
+
+const (
+	// HeaderLen is type (1 byte) + legacy version (2) + length (2).
+	HeaderLen = 5
+
+	// MaxPlaintext is the most a plaintext record's fragment may hold.
+	MaxPlaintext = 1 << 14
+
+	// MaxCiphertext is the most a protected record's fragment may hold:
+	// the plaintext, one byte of inner content type, padding, and a 16-byte
+	// AEAD tag, with 256 bytes allowed in all.
+	MaxCiphertext = MaxPlaintext + 256
+)
+
+// The legacy_record_version field. TLS 1.3 records carry 0x0303 (the TLS 1.2
+// number); only the very first ClientHello may carry 0x0301. Receivers
+// ignore everything but the major byte.
+const (
+	VersionTLS10 uint16 = 0x0301
+	VersionTLS12 uint16 = 0x0303
+)
+
+// Record is one TLS record. Fragment is owned by the caller.
+type Record struct {
+	Type     ContentType
+	Version  uint16
+	Fragment []byte
+}
+
+// Marshal returns the record's bytes as they go on the wire.
+func (r Record) Marshal() []byte {
+	b := make([]byte, HeaderLen+len(r.Fragment))
+	putHeader(b, r.Type, r.Version, len(r.Fragment))
+	copy(b[HeaderLen:], r.Fragment)
+	return b
+}
+
+func putHeader(b []byte, t ContentType, version uint16, n int) {
+	b[0] = byte(t)
+	binary.BigEndian.PutUint16(b[1:], version)
+	binary.BigEndian.PutUint16(b[3:], uint16(n))
+}
+
+// ErrPlainHTTP is returned when the first bytes are an HTTP request line,
+// the classic mistake of talking http:// to a TLS port. No alert is sent:
+// the peer is not speaking TLS, and would not understand one.
+var ErrPlainHTTP = errors.New("record: peer sent a plain HTTP request to a TLS port")
+
+// ErrNotTLS is returned when the first bytes are not a TLS record at all.
+var ErrNotTLS = errors.New("record: data does not start with a TLS record")
+
+// Reader reads records from a byte stream.
+type Reader struct {
+	r     io.Reader
+	first bool
+	hdr   [HeaderLen]byte
+
+	// Limit is the largest fragment accepted. Plaintext records may not
+	// exceed MaxPlaintext; once records are protected the limit is
+	// MaxCiphertext. A new Reader accepts the larger limit.
+	Limit int
+}
+
+func NewReader(r io.Reader) *Reader {
+	return &Reader{r: r, first: true, Limit: MaxCiphertext}
+}
+
+// Read returns the next record. It returns io.EOF only on a clean end
+// between two records, and io.ErrUnexpectedEOF if the stream ends inside
+// one. The header is checked before the body is read, so a bad length costs
+// no memory. Header faults come back as *Error, carrying the alert to send.
+func (rd *Reader) Read() (Record, error) {
+	if _, err := io.ReadFull(rd.r, rd.hdr[:]); err != nil {
+		return Record{}, err
+	}
+	hdr := rd.hdr
+	first := rd.first
+	rd.first = false
+
+	typ := ContentType(hdr[0])
+	version := binary.BigEndian.Uint16(hdr[1:])
+	n := int(binary.BigEndian.Uint16(hdr[3:]))
+
+	if first {
+		if looksLikeHTTP(hdr[:]) {
+			return Record{}, ErrPlainHTTP
+		}
+		if !typ.Valid() || hdr[1] != 3 {
+			return Record{}, ErrNotTLS
+		}
+	}
+	if !typ.Valid() {
+		return Record{}, &Error{UnexpectedMessage, fmt.Sprintf("unknown content type %d", uint8(typ))}
+	}
+	if hdr[1] != 3 {
+		return Record{}, &Error{ProtocolVersion, fmt.Sprintf("record version %#04x is not TLS", version)}
+	}
+	if n > rd.Limit {
+		return Record{}, &Error{RecordOverflow, fmt.Sprintf("record of %d bytes exceeds the limit of %d", n, rd.Limit)}
+	}
+
+	frag := make([]byte, n)
+	if _, err := io.ReadFull(rd.r, frag); err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		return Record{}, err
+	}
+	return Record{Type: typ, Version: version, Fragment: frag}, nil
+}
+
+var httpMethods = []string{"GET ", "POST", "HEAD", "PUT ", "DELE", "OPTI", "CONN", "PATC", "TRAC"}
+
+func looksLikeHTTP(hdr []byte) bool {
+	for _, m := range httpMethods {
+		if string(hdr[:4]) == m {
+			return true
+		}
+	}
+	return false
+}
+
+// Writer writes records to a byte stream. It is not safe for concurrent use.
+type Writer struct {
+	w   io.Writer
+	buf []byte
+
+	// Version goes in every record header. A client sets VersionTLS10 for
+	// its first ClientHello and VersionTLS12 after; the default is
+	// VersionTLS12.
+	Version uint16
+
+	// MaxFragment is the largest fragment written; longer data is split
+	// into several records. The default is MaxPlaintext.
+	MaxFragment int
+}
+
+func NewWriter(w io.Writer) *Writer {
+	return &Writer{w: w, Version: VersionTLS12, MaxFragment: MaxPlaintext}
+}
+
+// Write sends p as records of type typ, splitting at MaxFragment, and
+// returns how many bytes of p were sent. Each record goes out in a single
+// call to the underlying writer, so a header is never alone in a packet.
+// An empty p writes nothing: a zero-length plaintext record is never
+// useful, and a handshake one is forbidden.
+func (wr *Writer) Write(typ ContentType, p []byte) (int, error) {
+	if !typ.Valid() {
+		return 0, fmt.Errorf("record: cannot write content type %d", uint8(typ))
+	}
+	max := wr.MaxFragment
+	if max <= 0 || max > MaxPlaintext {
+		return 0, fmt.Errorf("record: MaxFragment %d outside 1..%d", max, MaxPlaintext)
+	}
+	sent := 0
+	for len(p) > 0 {
+		n := min(len(p), max)
+		need := HeaderLen + n
+		if cap(wr.buf) < need {
+			wr.buf = make([]byte, need)
+		}
+		b := wr.buf[:need]
+		putHeader(b, typ, wr.Version, n)
+		copy(b[HeaderLen:], p[:n])
+		if _, err := wr.w.Write(b); err != nil {
+			return sent, err
+		}
+		sent += n
+		p = p[n:]
+	}
+	return sent, nil
+}
