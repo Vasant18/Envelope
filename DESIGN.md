@@ -106,7 +106,7 @@ something outside Envelope:
 | Server, end to end | Test CA and leaf, EncryptedExtensions, Certificate, CertificateVerify, Finished, application data; curl, OpenSSL and Go's client get pages; RFC 8448's server flight reproduced byte for byte |
 | Client, end to end | `envelope get` connects to real sites; the chain is checked by hand against the system roots and agrees with `x509.Verify` on thousands of random chains; mutual TLS both ways; RFC 8448's client records reproduced byte for byte |
 | Attack lab | Tampered, replayed, reordered, dropped and truncated records; skipped handshake messages (the state-machine mistakes behind real CVEs); downgrade markers; forward secrecy and what a stolen key still gives; a rogue root; every parser fuzzed |
-| Robustness | Alerts, HelloRetryRequest, KeyUpdate, close_notify, timeouts |
+| Robustness | HelloRetryRequest from both sides with RFC 8448's retry reproduced; KeyUpdate in both directions across the three suites, Go and OpenSSL; handshake timeouts, reads that survive a deadline, alerts that end the connection |
 | Post-quantum hybrid | X25519MLKEM768 with `crypto/mlkem`, interop with OpenSSL 4.1, which offers it by default |
 | Resumption | NewSessionTicket, PSK binders, measured handshake savings |
 | Termination | Envelope in front of a plain-HTTP backend (Ferrum or a Python server): decrypt, show the plaintext a WAF sees, add X-Forwarded-For, forward in clear or re-encrypt (bridging) |
