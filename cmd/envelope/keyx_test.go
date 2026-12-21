@@ -60,7 +60,7 @@ func TestKeyxListenerWithGoClient(t *testing.T) {
 	for _, want := range []string{
 		"connection 1 from 127.0.0.1:",
 		"client key shares X25519MLKEM768 (0x11ec), 1216-byte share; x25519 (0x001d), 32-byte share",
-		"server chose     x25519 (0x001d), TLS_AES_128_GCM_SHA256 (0x1301)",
+		"server chose     X25519MLKEM768 (0x11ec), TLS_AES_128_GCM_SHA256 (0x1301)",
 		"A (client share)", "B (server share)", "shared secret",
 	} {
 		if !strings.Contains(out, want) {

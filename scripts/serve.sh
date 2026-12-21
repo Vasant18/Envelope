@@ -81,7 +81,8 @@ client() { # client <kind> <suite> <group> <server suite flag>
       -tls1_3 -ciphersuites "$suite" -groups "$group" -keylogfile "$work/client.keys" 2>&1 || true)
   sleep 0.2
   desc="$kind, $suite, $group"
-  case "$out" in *"Hello from Envelope"*"$suite"*) ok "$desc: OpenSSL got the page" ;; *) bad "$desc: OpenSSL got: $out" ;; esac
+  case "$group" in X25519) shown=x25519 ;; P-256) shown=secp256r1 ;; *) shown=$group ;; esac
+  case "$out" in *"Hello from Envelope"*"$suite"*"$shown"*) ok "$desc: OpenSSL got the page, key exchange $shown" ;; *) bad "$desc: OpenSSL got: $out" ;; esac
   n=0
   missing=0
   while read -r line; do
@@ -101,6 +102,8 @@ client ecdsa-p256 TLS_AES_256_GCM_SHA384 P-256 aes256
 client ecdsa-p384 TLS_AES_256_GCM_SHA384 X25519 aes256
 client ed25519 TLS_CHACHA20_POLY1305_SHA256 X25519 chacha
 client rsa-2048 TLS_AES_128_GCM_SHA256 P-256 aes128
+client ecdsa-p256 TLS_AES_256_GCM_SHA384 X25519MLKEM768 aes256
+client ed25519 TLS_CHACHA20_POLY1305_SHA256 SecP256r1MLKEM768 chacha
 
 echo "== refusals"
 start ecdsa-p256

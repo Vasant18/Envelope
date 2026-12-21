@@ -33,7 +33,7 @@ func runServe(args []string) error {
 	certFile := fs.String("cert", "", "server certificate chain, PEM (from envelope ca)")
 	keyFile := fs.String("key", "", "server private key, PEM (from envelope ca)")
 	suites := fs.String("suites", "aes128,aes256,chacha", "cipher suites in order of preference")
-	groups := fs.String("groups", "x25519,p256", "key exchange groups in order of preference")
+	groups := fs.String("groups", "x25519mlkem768,p256mlkem768,x25519,p256", "key exchange groups in order of preference: x25519mlkem768, p256mlkem768 (post-quantum hybrids), x25519, p256")
 	padBlock := fs.Int("padblock", 0, "pad every record to a multiple of this many bytes (0: no padding)")
 	timeout := fs.Duration("timeout", 10*time.Second, "how long a client may take to finish the handshake")
 	clientCA := fs.String("clientca", "", "PEM file of the CAs client certificates are checked against (mutual TLS)")
@@ -137,8 +137,12 @@ func parseGroups(list string) ([]uint16, error) {
 			out = append(out, handshake.GroupX25519)
 		case "p256":
 			out = append(out, handshake.GroupSecp256r1)
+		case "x25519mlkem768":
+			out = append(out, handshake.GroupX25519MLKEM768)
+		case "p256mlkem768":
+			out = append(out, handshake.GroupSecp256r1MLKEM768)
 		default:
-			return nil, fmt.Errorf("unknown group %q (want x25519 or p256)", name)
+			return nil, fmt.Errorf("unknown group %q (want x25519mlkem768, p256mlkem768, x25519 or p256)", name)
 		}
 	}
 	return out, nil

@@ -25,7 +25,7 @@ func runKeyx(args []string) error {
 	fs := flag.NewFlagSet("keyx", flag.ContinueOnError)
 	listen := fs.String("listen", "", "address to wait on for a client, such as 127.0.0.1:17704")
 	once := fs.Bool("once", false, "with -listen: exit after the first connection")
-	groups := fs.String("groups", "x25519,p256", "with -listen: groups the server accepts, in order of preference")
+	groups := fs.String("groups", "x25519,p256", "with -listen: groups the server accepts, in order of preference (x25519mlkem768 and p256mlkem768 are the post-quantum hybrids)")
 	timeout := fs.Duration("timeout", 10*time.Second, "with -listen: how long a client may take to send its ClientHello")
 	keylog := fs.String("keylog", os.Getenv("SSLKEYLOGFILE"), "with -listen: append the handshake traffic secrets to this file, in the format Wireshark reads (default: $SSLKEYLOGFILE)")
 	if err := fs.Parse(args); err != nil {
@@ -38,15 +38,9 @@ func runKeyx(args []string) error {
 		return keyxDemo(os.Stdout)
 	}
 	cfg := &tls13.ServerConfig{}
-	for _, name := range strings.Split(*groups, ",") {
-		switch strings.TrimSpace(name) {
-		case "x25519":
-			cfg.Groups = append(cfg.Groups, handshake.GroupX25519)
-		case "p256":
-			cfg.Groups = append(cfg.Groups, handshake.GroupSecp256r1)
-		default:
-			return fmt.Errorf("keyx: unknown group %q (want x25519 or p256)", name)
-		}
+	var err error
+	if cfg.Groups, err = parseGroups(*groups); err != nil {
+		return fmt.Errorf("keyx: %w", err)
 	}
 	if *keylog != "" {
 		log, closer, err := keysched.OpenKeyLog(*keylog)
