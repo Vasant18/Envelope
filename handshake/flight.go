@@ -259,3 +259,128 @@ func FinishedMessage(verifyData []byte) record.Message {
 	m.Raw = m.Marshal()
 	return m
 }
+
+// CertificateRequest is a server asking the client to authenticate with a
+// certificate (RFC 8446, section 4.3.2).
+type CertificateRequest struct {
+	Context    []byte // echoed in the client's Certificate; empty during the handshake
+	Extensions []Extension
+
+	SignatureAlgorithms    []uint16 // required: what the server can verify
+	CertificateAuthorities [][]byte // optional: DER distinguished names the server accepts
+}
+
+// CertificateAuthoritiesExtension lists the distinguished names of the
+// authorities a server accepts, each as DER.
+func CertificateAuthoritiesExtension(names ...[]byte) Extension {
+	return ext(ExtCertificateAuthorities, func(w *builder) {
+		w.vec16(func() {
+			for _, n := range names {
+				w.vec16(func() { w.raw(n) })
+			}
+		})
+	})
+}
+
+func (cr *CertificateRequest) Marshal() ([]byte, error) {
+	w := &builder{}
+	w.vec8(func() { w.raw(cr.Context) })
+	w.vec16(func() {
+		for _, e := range cr.Extensions {
+			if e.err != nil {
+				w.fail("%s: %v", ExtensionName(e.Type), e.err)
+			}
+			w.u16(e.Type)
+			w.vec16(func() { w.raw(e.Data) })
+		}
+	})
+	return w.b, w.err
+}
+
+func (cr *CertificateRequest) Message() (record.Message, error) {
+	body, err := cr.Marshal()
+	return message(record.CertificateRequest, body, err)
+}
+
+func ParseCertificateRequest(body []byte) (*CertificateRequest, error) {
+	r := &reader{b: append([]byte(nil), body...)}
+	cr := &CertificateRequest{}
+	var ok bool
+	if cr.Context, ok = r.vec8(); !ok {
+		return nil, decodeError("CertificateRequest ends inside the request context")
+	}
+	block, ok := r.vec16()
+	if !ok {
+		return nil, decodeError("CertificateRequest ends inside the extensions")
+	}
+	if r.len() != 0 {
+		return nil, decodeError("%d bytes after the extensions", r.len())
+	}
+	seen := map[uint16]bool{}
+	er := &reader{b: block}
+	for er.len() > 0 {
+		t, ok := er.u16()
+		if !ok {
+			return nil, decodeError("extension list ends inside an extension type")
+		}
+		data, ok := er.vec16()
+		if !ok {
+			return nil, decodeError("%s: extension ends before its data does", ExtensionName(t))
+		}
+		if seen[t] {
+			return nil, illegalParameter("%s sent twice", ExtensionName(t))
+		}
+		seen[t] = true
+		cr.Extensions = append(cr.Extensions, Extension{Type: t, Data: data})
+		switch t {
+		case ExtSignatureAlgorithms:
+			list, err := parseU16List(data)
+			if err != nil {
+				return nil, fmt.Errorf("signature_algorithms: %w", err)
+			}
+			cr.SignatureAlgorithms = list
+		case ExtCertificateAuthorities:
+			names, err := parseDistinguishedNames(data)
+			if err != nil {
+				return nil, fmt.Errorf("certificate_authorities: %w", err)
+			}
+			cr.CertificateAuthorities = names
+		}
+	}
+	if !seen[ExtSignatureAlgorithms] {
+		return nil, &record.Error{Alert: record.MissingExtension, Reason: "a CertificateRequest without signature_algorithms"}
+	}
+	return cr, nil
+}
+
+// parseU16List reads a non-empty list of 16-bit values with a 2-byte length.
+func parseU16List(data []byte) ([]uint16, error) {
+	r := &reader{b: data}
+	list, ok := r.vec16()
+	if !ok || r.len() != 0 || len(list) == 0 || len(list)%2 != 0 {
+		return nil, decodeError("malformed list")
+	}
+	out := make([]uint16, 0, len(list)/2)
+	for i := 0; i < len(list); i += 2 {
+		out = append(out, uint16(list[i])<<8|uint16(list[i+1]))
+	}
+	return out, nil
+}
+
+func parseDistinguishedNames(data []byte) ([][]byte, error) {
+	r := &reader{b: data}
+	list, ok := r.vec16()
+	if !ok || r.len() != 0 || len(list) == 0 {
+		return nil, decodeError("malformed list")
+	}
+	lr := &reader{b: list}
+	var out [][]byte
+	for lr.len() > 0 {
+		dn, ok := lr.vec16()
+		if !ok || len(dn) == 0 {
+			return nil, decodeError("malformed distinguished name")
+		}
+		out = append(out, dn)
+	}
+	return out, nil
+}

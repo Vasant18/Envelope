@@ -228,3 +228,76 @@ func FuzzServerFlightParsers(f *testing.F) {
 		}
 	})
 }
+
+func TestCertificateRequest(t *testing.T) {
+	cr := &CertificateRequest{Extensions: []Extension{
+		SignatureAlgorithmsExtension(0x0403, 0x0804),
+		CertificateAuthoritiesExtension([]byte{0x30, 0x03, 0x02, 0x01, 0x01}, []byte{0x30, 0x00}),
+	}}
+	m, err := cr.Message()
+	if err != nil || m.Type != record.CertificateRequest {
+		t.Fatal(err)
+	}
+	got, err := ParseCertificateRequest(m.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalU16(got.SignatureAlgorithms, []uint16{0x0403, 0x0804}) || len(got.CertificateAuthorities) != 2 || len(got.Context) != 0 {
+		t.Errorf("%+v", got)
+	}
+	if again, err := got.Marshal(); err != nil || !bytes.Equal(again, m.Body) {
+		t.Error("did not round trip")
+	}
+
+	if _, err := ParseCertificateRequest(mustMarshalCR(t, &CertificateRequest{})); !isAlert(err, record.MissingExtension) {
+		t.Errorf("no signature_algorithms: %v", err)
+	}
+	if _, err := ParseCertificateRequest(mustMarshalCR(t, &CertificateRequest{Extensions: []Extension{SignatureAlgorithmsExtension(1), SignatureAlgorithmsExtension(2)}})); !isAlert(err, record.IllegalParameter) {
+		t.Errorf("duplicate: %v", err)
+	}
+	for name, ext := range map[string]Extension{
+		"an empty algorithm list": SignatureAlgorithmsExtension(),
+		"an odd-sized list":       {Type: ExtSignatureAlgorithms, Data: []byte{0, 3, 4, 3, 5}},
+		"an empty authority list": {Type: ExtCertificateAuthorities, Data: []byte{0, 0}},
+		"an empty authority name": {Type: ExtCertificateAuthorities, Data: []byte{0, 2, 0, 0}},
+	} {
+		exts := []Extension{SignatureAlgorithmsExtension(0x0403), ext}
+		if ext.Type == ExtSignatureAlgorithms {
+			exts = []Extension{ext}
+		}
+		if _, err := ParseCertificateRequest(mustMarshalCR(t, &CertificateRequest{Extensions: exts})); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	good := mustMarshalCR(t, cr)
+	for n := 0; n < len(good); n++ {
+		if _, err := ParseCertificateRequest(good[:n]); err == nil {
+			t.Errorf("truncated to %d bytes was accepted", n)
+		}
+	}
+	if _, err := ParseCertificateRequest(append(append([]byte(nil), good...), 0)); !isAlert(err, record.DecodeError) {
+		t.Error("trailing byte accepted")
+	}
+}
+
+func mustMarshalCR(t *testing.T, cr *CertificateRequest) []byte {
+	t.Helper()
+	b, err := cr.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func FuzzParseCertificateRequest(f *testing.F) {
+	cr := &CertificateRequest{Extensions: []Extension{SignatureAlgorithmsExtension(0x0403, 0x0804), CertificateAuthoritiesExtension([]byte{0x30, 0x00})}}
+	b, _ := cr.Marshal()
+	f.Add(b)
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if cr, err := ParseCertificateRequest(b); err == nil {
+			if again, err := cr.Marshal(); err != nil || !bytes.Equal(again, b) {
+				t.Fatalf("did not round trip: %v", err)
+			}
+		}
+	})
+}
