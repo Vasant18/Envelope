@@ -9,8 +9,8 @@
 | Key schedule | done | [key-schedule](docs/key-schedule.md) |
 | Record protection | done | [record-protection](docs/record-protection.md) |
 | Server, end to end | done | [server](docs/server.md) |
-| Client, end to end | next | |
-| Attack lab | planned | |
+| Client, end to end | done | [client](docs/client.md) |
+| Attack lab | next | |
 | Robustness | planned | |
 | Post-quantum hybrid | planned | |
 | Resumption | planned | |
@@ -260,3 +260,36 @@ Checked:
 - finding: replaying RFC 8448 byte for byte needed `key_share` before
   `supported_versions` in the ServerHello, and no compatibility record for a
   client with no session id.
+
+## Client, end to end
+
+Built:
+
+- `certs/verify.go`: certificate chains checked by hand: path building,
+  validity, issuer and subject, signatures, who may sign, path length, extended
+  key usage, critical extensions, names from the subject alternative names, SHA-1
+  and MD5 refused, name constraints refused, work bounded. `SystemRoots`.
+- `handshake/`: CertificateRequest.
+- `tls13/`: `ClientConn`, the client handshake with every check on the server's
+  flight, mutual TLS in both directions (`ClientAuth`, `ClientRoots`, `Identity`),
+  `CertificateError` carrying the alert, tickets read and dropped, `CloseWrite`.
+- `envelope get` (verbose report of the suite, the chain and what was checked),
+  `envelope ca -client`, `envelope serve -clientca -clientauth`,
+  `scripts/get.sh`.
+
+Checked:
+
+- RFC 8448: the client writes the RFC's ClientHello, Finished and data records
+  byte for byte;
+- 5000 random chains with random faults agree with `x509.Verify` on accept and
+  refuse, and each fault alone is checked;
+- the client against our server, Go's server and OpenSSL's `s_server` for every
+  key kind, suite and group, in mutual TLS too, with the key logs compared;
+- 24 scripted misbehaving servers, a fuzzer, 19 planted bugs, all caught;
+- real sites (opt in): example.com, cloudflare.com, github.com, google.com,
+  wikipedia.org, mozilla.org, chains verified by hand against the system roots;
+- findings: `CheckSignature` still verifies SHA-1 (a test signed a link with it);
+  a chain search without a bound takes factorial time on certificates that sign
+  each other; x509 checks critical extensions on the trusted end of the path; Go's
+  client sends `bad_certificate` where curl sends `unknown_ca`; badssl.com's
+  broken-certificate hosts only speak TLS 1.2.

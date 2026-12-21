@@ -1,6 +1,8 @@
 # Running Envelope
 
-Go 1.27, offline, standard library only.
+Go 1.27, standard library only. Tests run offline; fetching real sites is
+opt-in: `ENVELOPE_NETWORK=1 go test ./cmd/envelope -run GetRealSites` or
+`ENVELOPE_NETWORK=1 scripts/get.sh`.
 
 ```
 go test ./...
@@ -20,6 +22,8 @@ ports.
 | `envelope tap` by hand | `127.0.0.1:17701` unless `-listen` says otherwise | until stopped |
 | `scripts/keyx.sh` | `127.0.0.1:17704` (x25519 and P-256), `127.0.0.1:17705` (x25519 only) | until the script ends |
 | `scripts/serve.sh` | `127.0.0.1:17706` | until the script ends |
+| `scripts/get.sh` | `127.0.0.1:17706` (envelope serve), `127.0.0.1:17707` (openssl s_server) | until the script ends |
+| `envelope get` | none | runs and exits |
 | `envelope serve` by hand | `127.0.0.1:17706` unless `-listen` says otherwise | until stopped |
 | `envelope keyx -listen` by hand | whatever `-listen` says; the notes use `127.0.0.1:17704` | until stopped |
 | `envelope schedule` | none | runs and exits |
@@ -29,10 +33,10 @@ ports.
 Before a script, check its ports are free:
 
 ```
-lsof -nP -iTCP:17701 -iTCP:17702 -iTCP:17704 -iTCP:17705 -iTCP:17706 -sTCP:LISTEN
+lsof -nP -iTCP:17701 -iTCP:17702 -iTCP:17704 -iTCP:17705 -iTCP:17706 -iTCP:17707 -sTCP:LISTEN
 ```
 
-`scripts/tap.sh`, `scripts/keyx.sh` and `scripts/serve.sh` need `openssl` and `curl`, build the
+`scripts/tap.sh`, `scripts/keyx.sh`, `scripts/serve.sh` and `scripts/get.sh` need `openssl` and `curl`, build the
 binary into a temporary directory, and stop what they started when they end, pass or fail.
 If it is killed, stop the leftovers by port, not by name:
 `kill $(lsof -ti :17702 -sTCP:LISTEN)`.
@@ -53,6 +57,8 @@ go test ./record -run '^$' -fuzz FuzzReader -fuzztime 30s
 go test ./handshake -run '^$' -fuzz FuzzParseClientHello -fuzztime 30s
 go test ./handshake -run '^$' -fuzz FuzzParseServerHello -fuzztime 30s
 go test ./tls13 -run '^$' -fuzz FuzzNegotiate -fuzztime 30s
+go test ./tls13 -run '^$' -fuzz FuzzClientHandshakeAgainstAnyServer -fuzztime 30s
+go test ./handshake -run '^$' -fuzz FuzzParseCertificateRequest -fuzztime 30s
 go test ./tls13 -run '^$' -fuzz FuzzServerHandshakeAfterTheHello -fuzztime 30s
 go test ./handshake -run '^$' -fuzz FuzzServerFlightParsers -fuzztime 30s
 go test ./keysched -run '^$' -fuzz FuzzExpandLabel -fuzztime 30s

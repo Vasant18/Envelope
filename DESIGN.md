@@ -67,7 +67,7 @@ Envelope/
   chacha20poly1305/  RFC 8439, by hand
   handshake/    handshake messages and extensions, fingerprints
   keysched/     HKDF, HKDF-Expand-Label, Derive-Secret, transcript, key log
-  certs/        test CA and server certificates, PEM files (chain checks to come)
+  certs/        test CA and certificates, PEM files, chain checks by hand, system roots
   tls13/        negotiation, key exchange, client and server state machines
   cmd/envelope  the CLI: lab, sniff, serve, get, proxy, bench
   scripts/      end-to-end runs against OpenSSL and curl
@@ -103,7 +103,7 @@ something outside Envelope:
 | Key schedule | Hand-written HKDF, the transcript hash, every RFC 8448 secret, `SSLKEYLOGFILE`; all three TLS 1.3 suites, checked against Go's and OpenSSL's key logs |
 | Record protection | Per-record nonces, the inner content type, padding, key-update limits; hand-written ChaCha20-Poly1305; `envelope decrypt` reads captured OpenSSL and Go conversations back with a key log |
 | Server, end to end | Test CA and leaf, EncryptedExtensions, Certificate, CertificateVerify, Finished, application data; curl, OpenSSL and Go's client get pages; RFC 8448's server flight reproduced byte for byte |
-| Client, end to end | Connect to real sites; check the chain by hand against the system roots and compare with `x509.Verify`; mutual TLS |
+| Client, end to end | `envelope get` connects to real sites; the chain is checked by hand against the system roots and agrees with `x509.Verify` on thousands of random chains; mutual TLS both ways; RFC 8448's client records reproduced byte for byte |
 | Attack lab | Tampered, replayed and reordered records; skipped handshake messages (real state-machine CVEs); downgrade sentinels; forward secrecy; fuzzing |
 | Robustness | Alerts, HelloRetryRequest, KeyUpdate, close_notify, timeouts |
 | Post-quantum hybrid | X25519MLKEM768 with `crypto/mlkem`, interop with OpenSSL 4.1, which offers it by default |
