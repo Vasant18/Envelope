@@ -8,8 +8,8 @@
 | Key exchange | done | [key-exchange](docs/key-exchange.md) |
 | Key schedule | done | [key-schedule](docs/key-schedule.md) |
 | Record protection | done | [record-protection](docs/record-protection.md) |
-| Server, end to end | next | |
-| Client, end to end | planned | |
+| Server, end to end | done | [server](docs/server.md) |
+| Client, end to end | next | |
 | Attack lab | planned | |
 | Robustness | planned | |
 | Post-quantum hybrid | planned | |
@@ -223,3 +223,40 @@ Checked:
 - four fuzzers; 31 planted bugs, all caught (two needed new tests);
 - finding: the standard library has no public ChaCha20-Poly1305 (the design
   said it had; corrected).
+
+## Server, end to end
+
+Built:
+
+- `certs/`: a test CA and server certificates for ECDSA P-256, ECDSA P-384,
+  Ed25519 and RSA-2048 keys, PEM files with owner-only private keys, loading
+  that checks the key belongs to the certificate.
+- `handshake/`: EncryptedExtensions (with the selected protocol), Certificate,
+  CertificateVerify and Finished, encoded and decoded.
+- `tls13/`: the content CertificateVerify signs, signing and verifying for every
+  scheme above plus P-521 and RSA-PSS with SHA-384 and SHA-512; the choice of
+  scheme from the client's list; ALPN selection; the server flight, the
+  change of keys, and the check of the client's Finished; `Conn`, a `net.Conn`
+  that runs the handshake on first use, carries application data, ends on
+  close_notify and logs all four traffic secrets; `Listen`.
+- `envelope ca` and `envelope serve` (HTTP/1.1 through `net/http`: a page, a
+  download of any size, an echo), and `scripts/serve.sh`.
+
+Checked:
+
+- RFC 8448: given its ClientHello and the server's random, key and extensions,
+  the server writes the ServerHello record and the 679-byte flight byte for byte,
+  accepts the client Finished and reads the client's data; its RSA signature
+  verifies against the content built here;
+- an independent client in the tests, and Go's TLS client, for every key kind,
+  suite and group; Go's client refused for an unknown CA, a wrong name, TLS 1.2
+  only and an unsupported protocol;
+- OpenSSL 4.1 derives the four secrets the server logs, for five combinations;
+  curl gets a page, 8 MB down and 4 MB up;
+- `net/http` over the connection, 24 clients at once under the race detector;
+- ten fault cases on the client's flight and ten after it, each with the alert
+  the RFC names;
+- two fuzzers; 17 planted bugs, all caught;
+- finding: replaying RFC 8448 byte for byte needed `key_share` before
+  `supported_versions` in the ServerHello, and no compatibility record for a
+  client with no session id.

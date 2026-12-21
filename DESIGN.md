@@ -5,7 +5,7 @@ and lets nobody else read or change it. Envelope builds that envelope by
 hand, a TLS 1.3 client and server written from the RFC, to learn exactly
 what every byte of a handshake does.
 
-The pitch is one test: `curl --cacert ca.pem https://localhost:17701/`
+The pitch is one test: `curl --cacert ca.pem https://localhost:17706/`
 gets a page back from a server whose every TLS byte, from the first
 ClientHello parse to the last encrypted record, is Envelope's code. Then
 the same works the other way: Envelope's client fetches a page from
@@ -44,8 +44,8 @@ In:
   have); `TLS_AES_256_GCM_SHA384` and `TLS_CHACHA20_POLY1305_SHA256` later,
   once the key schedule is generic over the hash.
 - Key exchange X25519, then P-256, then the hybrid X25519MLKEM768.
-- Server signatures with ECDSA P-256 and Ed25519; verification of
-  ECDSA, Ed25519 and RSA-PSS (real sites use all three).
+- Server signatures with ECDSA, Ed25519 and RSA-PSS keys; verification of
+  the same (real sites use all three).
 - Mutual TLS (client certificates).
 - Session tickets and PSK resumption, without 0-RTT data.
 
@@ -67,7 +67,7 @@ Envelope/
   chacha20poly1305/  RFC 8439, by hand
   handshake/    handshake messages and extensions, fingerprints
   keysched/     HKDF, HKDF-Expand-Label, Derive-Secret, transcript, key log
-  certs/        test CA, chain checks
+  certs/        test CA and server certificates, PEM files (chain checks to come)
   tls13/        negotiation, key exchange, client and server state machines
   cmd/envelope  the CLI: lab, sniff, serve, get, proxy, bench
   scripts/      end-to-end runs against OpenSSL and curl
@@ -102,7 +102,7 @@ something outside Envelope:
 | Key exchange | X25519 and P-256 key shares, the ServerHello and the client's checks on it, HelloRetryRequest and downgrade markers parsed; a hand-written X25519 checked against `crypto/ecdh` |
 | Key schedule | Hand-written HKDF, the transcript hash, every RFC 8448 secret, `SSLKEYLOGFILE`; all three TLS 1.3 suites, checked against Go's and OpenSSL's key logs |
 | Record protection | Per-record nonces, the inner content type, padding, key-update limits; hand-written ChaCha20-Poly1305; `envelope decrypt` reads captured OpenSSL and Go conversations back with a key log |
-| Server, end to end | Test CA and leaf, Certificate, CertificateVerify, Finished; curl gets a page |
+| Server, end to end | Test CA and leaf, EncryptedExtensions, Certificate, CertificateVerify, Finished, application data; curl, OpenSSL and Go's client get pages; RFC 8448's server flight reproduced byte for byte |
 | Client, end to end | Connect to real sites; check the chain by hand against the system roots and compare with `x509.Verify`; mutual TLS |
 | Attack lab | Tampered, replayed and reordered records; skipped handshake messages (real state-machine CVEs); downgrade sentinels; forward secrecy; fuzzing |
 | Robustness | Alerts, HelloRetryRequest, KeyUpdate, close_notify, timeouts |

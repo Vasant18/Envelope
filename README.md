@@ -18,6 +18,10 @@ go run ./cmd/envelope sniff -listen 127.0.0.1:17703   # decode any client's Clie
 go run ./cmd/envelope keyx                            # a key exchange, both ends shown
 scripts/keyx.sh                                       # real OpenSSL and curl against our ServerHello
 go run ./cmd/envelope schedule                        # RFC 8448's key schedule, every value checked
+go run ./cmd/envelope ca -dir certs                   # a test CA and a server certificate
+go run ./cmd/envelope serve -cert certs/server.pem -key certs/server.key
+curl --cacert certs/ca.pem https://localhost:17706/   # a page from our own TLS server
+scripts/serve.sh                                      # curl and OpenSSL against it, key logs compared
 go run ./cmd/envelope decrypt -keylog testdata/decrypt/openssl41-aes128-gcm.keys \
     testdata/decrypt/openssl41-aes128-gcm-client.bin testdata/decrypt/openssl41-aes128-gcm-server.bin
 ```
