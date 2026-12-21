@@ -13,7 +13,7 @@
 | Attack lab | done | [attacks](docs/attacks.md) |
 | Robustness | done | [robustness](docs/robustness.md) |
 | Post-quantum hybrid | done | [post-quantum](docs/post-quantum.md) |
-| Resumption | next | |
+| Resumption | done | [resumption](docs/resumption.md) |
 | Termination in front of a backend | planned | |
 | Performance numbers | planned | |
 
@@ -375,3 +375,42 @@ Checked:
   since our two ends agree with each other either way;
 - finding: a hybrid ClientHello is about 1.5 KB, and the macOS curl captured in an
   earlier part offers no hybrid at all.
+
+## Resumption
+
+Built:
+
+- `tls13/ticket.go`: the server's session ticket, sealed with AES-256-GCM under a
+  key that is named in the ticket, so rotation keeps old tickets good until their key
+  is dropped; the state inside is read strictly.
+- `tls13/session.go`: the client's `Session` and a `SessionCache` (an in-memory one
+  hands each ticket out once).
+- Server: NewSessionTicket after the handshake, `psk_dhe_ke` only (a fresh key
+  exchange is still mixed in, so forward secrecy stays), a resumed flight of
+  EncryptedExtensions and Finished with no certificate, a client's certificate carried
+  in the ticket for mutual TLS.
+- Client: `psk_key_exchange_modes` and `pre_shared_key` with the binder, again after
+  a HelloRetryRequest with its own binder (dropped if the request chose another hash),
+  the resumed flow, tickets kept in the cache.
+- `ConnectionState` says whether the handshake was resumed and what it cost: bytes
+  in and out, and time.
+- `envelope resume URL` connects several times and prints the cost of each handshake;
+  `envelope serve` hands out tickets (`-tickets=false`, `-ticketlife`).
+
+Checked:
+
+- RFC 8448's resumed handshake: our server answers its ClientHello with its
+  ServerHello and flight byte for byte, our client writes its ClientHello byte for
+  byte, binder included, and both reach its handshake secrets;
+- Go's client and server and OpenSSL's `s_client` and `s_server` resume with ours,
+  with equal key logs on the resumed connection;
+- cloudflare.com, google.com, wikipedia.org and example.com resume with this client,
+  and send 66 to 76 percent fewer bytes; github.com did not resume;
+- every reason for a server to say no leads to a full handshake and no error; a wrong
+  binder ends with decrypt_error; a ticket without the modes extension is refused;
+- every byte of a ticket changed in turn, fuzzers on the ticket and its contents;
+- 26 planted bugs, all caught; ten of them needed new tests (the suite the client
+  offers, the modes, the hash after a retry, the lifetime cap, a ticket too big to keep).
+- findings: `s_server` serves one connection at a time and waits for the client's
+  close_notify before the next, so a client that does not close hangs the second
+  connection; a resumed handshake is faster in bytes and in CPU but not in round trips.
