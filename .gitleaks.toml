@@ -1,9 +1,13 @@
-# The handshake of RFC 8448 is published test data: its private keys, secrets
-# and traffic keys are public, so the generic key rule matching their field
-# names is a false positive.
+# Test vectors are not secrets. RFC 8448's handshake and RFC 8439's vectors are
+# published; the OpenSSL cases are random keys made for one test and used for
+# nothing else. The generic key rule matches their field names.
 [extend]
 useDefault = true
 
 [allowlist]
-description = "RFC 8448 test vectors"
-paths = ['''internal/rfc8448/simple-1rtt\.json''']
+description = "published and throwaway test vectors"
+paths = [
+  '''internal/rfc8448/simple-1rtt\.json''',
+  '''internal/rfc8439/vectors\.json''',
+  '''chacha20poly1305/testdata/openssl\.json''',
+]
