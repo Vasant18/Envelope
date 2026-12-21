@@ -17,6 +17,7 @@ commands:
   keyx                       the key exchange, both ends in one process
   keyx -listen addr          answer a client's ClientHello with a ServerHello
   schedule                   replay RFC 8448's handshake through the key schedule
+  decrypt -keylog f c.bin s.bin   decrypt a captured TLS 1.3 connection with its key log
 `
 
 func main() {
@@ -38,6 +39,8 @@ func main() {
 		err = runKeyx(os.Args[2:])
 	case "schedule":
 		err = runSchedule(os.Args[2:])
+	case "decrypt":
+		err = runDecrypt(os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return
