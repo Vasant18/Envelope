@@ -133,6 +133,8 @@ type MessageReader struct {
 	// the first ClientHello and the peer's Finished. Turn it off once the
 	// peer's Finished is read.
 	AllowCompatCCS bool
+
+	ccs int // dummy change_cipher_spec records dropped so far
 }
 
 func NewMessageReader(rd RecordReader) *MessageReader {
@@ -184,6 +186,9 @@ func (m *MessageReader) Next() (Message, error) {
 		case ChangeCipherSpec:
 			if !m.AllowCompatCCS || len(m.buf) != 0 || len(rec.Fragment) != 1 || rec.Fragment[0] != 1 {
 				return Message{}, &Error{UnexpectedMessage, "unexpected change_cipher_spec"}
+			}
+			if m.ccs++; m.ccs > MaxCompatCCS {
+				return Message{}, &Error{UnexpectedMessage, "too many change_cipher_spec records"}
 			}
 		default:
 			return Message{}, &Error{UnexpectedMessage, fmt.Sprintf("%s record during the handshake", rec.Type)}

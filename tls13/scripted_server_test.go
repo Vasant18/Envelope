@@ -181,6 +181,10 @@ func TestClientAgainstAServerThatMisbehaves(t *testing.T) {
 		{"no Certificate", ClientConfig{}, flight{arrange: drop(record.Certificate)}, record.UnexpectedMessage},
 		{"no CertificateVerify", ClientConfig{}, flight{arrange: drop(record.CertificateVerify)}, record.UnexpectedMessage},
 		{"EncryptedExtensions twice", ClientConfig{}, flight{arrange: func(m []record.Message) []record.Message { return append([]record.Message{m[0]}, m...) }}, record.UnexpectedMessage},
+		{"another message where Finished is due", ClientConfig{}, flight{arrange: func(m []record.Message) []record.Message {
+			m[3] = record.Message{Type: record.NewSessionTicket, Body: make([]byte, 32)}
+			return m
+		}}, record.UnexpectedMessage},
 		{"an unknown message type in the flight", ClientConfig{}, flight{arrange: func(m []record.Message) []record.Message {
 			return append([]record.Message{{Type: 99, Body: []byte{1}}}, m...)
 		}}, record.UnexpectedMessage},

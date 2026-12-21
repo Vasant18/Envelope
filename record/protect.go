@@ -161,7 +161,14 @@ type ProtectedReader struct {
 	// change_cipher_spec record, which a peer may send for compatibility
 	// until it has finished its handshake.
 	AllowCompatCCS bool
+
+	ccs int // dummy change_cipher_spec records dropped so far
 }
+
+// MaxCompatCCS is how many dummy change_cipher_spec records a reader drops
+// before it gives up on the peer. A peer in compatibility mode sends one; an
+// endless stream of them costs the reader time and tells it nothing.
+const MaxCompatCCS = 5
 
 func NewProtectedReader(rd *Reader, p *Protector) *ProtectedReader {
 	return &ProtectedReader{rd: rd, p: p}
@@ -174,6 +181,9 @@ func (r *ProtectedReader) Read() (Record, error) {
 			return Record{}, err
 		}
 		if rec.Type == ChangeCipherSpec && r.AllowCompatCCS && len(rec.Fragment) == 1 && rec.Fragment[0] == 1 {
+			if r.ccs++; r.ccs > MaxCompatCCS {
+				return Record{}, &Error{UnexpectedMessage, "too many change_cipher_spec records"}
+			}
 			continue
 		}
 		typ, content, err := r.p.Open(rec)

@@ -13,6 +13,11 @@ import (
 	"github.com/Vasant18/Envelope/record"
 )
 
+// maxUselessRecords is how many records without data a Read puts up with in a
+// row: empty application data records, and handshake records after the
+// handshake.
+const maxUselessRecords = 16
+
 // ConnectionState describes a connection whose handshake is done.
 type ConnectionState struct {
 	Version         uint16
@@ -117,7 +122,14 @@ func (c *Conn) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	// Records that carry no data (empty ones, tickets) are legitimate in small
+	// numbers; a peer that sends only those is wasting the reader's time.
+	useless := 0
 	for len(c.pending) == 0 && c.readErr == nil {
+		if useless++; useless > maxUselessRecords {
+			c.readErr = c.readFailure(&record.Error{Alert: record.UnexpectedMessage, Reason: "too many records with no data in a row"})
+			break
+		}
 		c.readErr = c.readRecord()
 	}
 	if len(c.pending) > 0 {
