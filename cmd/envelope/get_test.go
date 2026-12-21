@@ -296,3 +296,24 @@ func TestGetDoesNotFollowARedirectToPlainHTTP(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 }
+
+func TestRedirectTargetsMustBePathsOnThisServer(t *testing.T) {
+	for _, ok := range []string{"/", "/big?n=10", "/hop?n=2", "/a/b/../c", "/a%20b", "/@host"} {
+		if got, accepted := localPath(ok); !accepted || !strings.HasPrefix(got, "/") || strings.HasPrefix(got, "//") {
+			t.Errorf("%q: %q %v", ok, got, accepted)
+		}
+	}
+	for _, bad := range []string{
+		"", "evil.test", "http://evil.test/", "https://evil.test/", "//evil.test/", "///evil.test/", "/\\evil.test", "/%5Cevil.test",
+		"/\t/evil.test", "/\n/evil.test", "/\r/evil.test", "/\x00", "/\x7f", "javascript:alert(1)", "/\\/evil.test", "\\\\evil.test", "//\t/evil",
+		"/%00", "http:evil.test", "/%2F/evil.test/..",
+	} {
+		if got, accepted := localPath(bad); accepted {
+			t.Errorf("%q was accepted as %q", bad, got)
+		}
+	}
+	// The cleaned path never starts with two slashes, whatever came in.
+	if got, ok := localPath("/a/../../evil.test"); !ok || strings.HasPrefix(got, "//") || got != "/evil.test" {
+		t.Errorf("%q %v", got, ok)
+	}
+}

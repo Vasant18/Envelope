@@ -9,8 +9,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -281,8 +283,8 @@ func handler() http.Handler {
 	// Only to a path on this server: a demo page that redirects anywhere is an
 	// open redirect.
 	mux.HandleFunc("/redirect", func(w http.ResponseWriter, r *http.Request) {
-		to := r.URL.Query().Get("to")
-		if !strings.HasPrefix(to, "/") || strings.HasPrefix(to, "//") || strings.HasPrefix(to, "/\\") {
+		to, ok := localPath(r.URL.Query().Get("to"))
+		if !ok {
 			http.Error(w, "to must be a path on this server, such as /", http.StatusBadRequest)
 			return
 		}
@@ -304,4 +306,27 @@ func handler() http.Handler {
 		io.Copy(w, http.MaxBytesReader(w, r.Body, maxBig))
 	})
 	return mux
+}
+
+// localPath returns the target of a redirect if it is a path on this server,
+// rebuilt from its parsed parts. Browsers drop tabs and newlines inside a URL
+// and read a backslash as a slash, so "/\t/host" and "/\\host" would both mean
+// "//host" to them; anything with a control character or a backslash is refused
+// before it is parsed.
+func localPath(to string) (string, bool) {
+	for _, r := range to {
+		if r < 0x20 || r == 0x7f || r == '\\' {
+			return "", false
+		}
+	}
+	u, err := url.Parse(to)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil ||
+		!strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") || strings.ContainsAny(u.Path, "\\\x00") {
+		return "", false
+	}
+	out := path.Clean(u.EscapedPath())
+	if u.RawQuery != "" {
+		out += "?" + u.RawQuery
+	}
+	return out, true
 }
