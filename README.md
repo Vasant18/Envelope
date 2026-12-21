@@ -11,7 +11,8 @@ and curves come from Go's standard library. No third-party modules.
 
 ```
 go test ./...
-go run ./cmd/envelope lab
+go run ./cmd/envelope lab          # Diffie-Hellman, man-in-the-middle, AES-GCM
+scripts/tap.sh                     # print the TLS records of real OpenSSL and curl
 ```
 
 MIT licensed, see [LICENSE](LICENSE).

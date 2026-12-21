@@ -58,13 +58,14 @@ Out, theory only (written up in the level notes, not coded):
 ```
 Envelope/
   lab/          L0: toy DH, unauthenticated DH and its MITM, AEAD, signatures
-  record/       L1, L5: record framing; record protection
+  record/       L1, L5: record framing, handshake-message reassembly; record protection
   handshake/    L2, L3: handshake messages and extensions
   keysched/     L4: HKDF, HKDF-Expand-Label, Derive-Secret, transcript
   certs/        L6, L7: test CA, chain checks
   tls13/        L6+: Conn, client and server state machines
   cmd/envelope  the CLI: lab, sniff, serve, get, proxy, bench
-  testdata/     RFC 8448 traces, captured ClientHellos, fuzz corpora
+  scripts/      end-to-end runs against OpenSSL and curl
+  testdata/     RFC 8448 traces, captured handshakes, fuzz corpora
   docs/levels/  one note per level: the idea, the bytes, the quiz
 ```
 
@@ -89,7 +90,7 @@ something outside Envelope:
 | # | Level | What it shows |
 |---|---|---|
 | 0 | Crypto lab | DH with p = 23, then with 2048 bits; a MITM on unauthenticated DH and a signature stopping it; AES-GCM tamper and nonce-reuse failures |
-| 1 | Record layer | The 5-byte header, content types, the 2^14 limit; read raw records from `openssl s_client` |
+| 1 | Record layer | The 5-byte header, content types, the 2^14 limit, handshake-message reassembly; `envelope tap` prints the records of real OpenSSL and curl connections |
 | 2 | `envelope sniff` | Decode real ClientHellos (SNI, versions, groups, key shares, signature algorithms) from curl, OpenSSL, Go and a browser; a JA4 fingerprint |
 | 3 | Key exchange | X25519 and ServerHello; a hand-written X25519 checked against `crypto/ecdh` |
 | 4 | Key schedule | Hand-written HKDF, the transcript hash, every RFC 8448 secret, `SSLKEYLOGFILE` |
