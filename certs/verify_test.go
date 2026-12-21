@@ -463,3 +463,67 @@ func TestRandomChainsAgreeWithX509(t *testing.T) {
 		t.Errorf("the generator is lopsided: %d accepted, %d refused", accepted, refused)
 	}
 }
+
+func TestWeakSignaturesAreRefused(t *testing.T) {
+	// x509 will sign with SHA-1 on request, and CheckSignature will verify it:
+	// without the explicit refusal this chain would be accepted.
+	p := simplePKI(t, func(r, i, l *x509.Certificate) { i.SignatureAlgorithm = x509.ECDSAWithSHA1 })
+	if p.inter.SignatureAlgorithm != x509.ECDSAWithSHA1 {
+		t.Fatalf("the intermediate is signed with %s", p.inter.SignatureAlgorithm)
+	}
+	if err := p.root.CheckSignature(x509.ECDSAWithSHA1, p.inter.RawTBSCertificate, p.inter.Signature); err != nil {
+		t.Fatalf("CheckSignature does not verify SHA-1 here: %v", err)
+	}
+	if goVerify(p.leaf, []*x509.Certificate{p.inter}, []*x509.Certificate{p.root}, "example.test", x509.ExtKeyUsageServerAuth) == nil {
+		t.Fatal("x509.Verify accepts a SHA-1 link")
+	}
+	_, err := VerifyChain(ders(p.leaf, p.inter), VerifyOptions{Roots: []*x509.Certificate{p.root}, DNSName: "example.test", Now: now, Usage: x509.ExtKeyUsageServerAuth})
+	var ve *VerifyError
+	if !errors.As(err, &ve) || ve.Kind != BadSignature {
+		t.Errorf("%v", err)
+	}
+	for _, alg := range []x509.SignatureAlgorithm{x509.SHA256WithRSA, x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.PureEd25519, x509.SHA256WithRSAPSS} {
+		if weak(alg) {
+			t.Errorf("%s is refused", alg)
+		}
+	}
+}
+
+func TestATangledChainIsStoppedByTheBudget(t *testing.T) {
+	// Nineteen certificates with one name and one key, each a valid signer of
+	// the others, and a trusted root with the same name and another key. Every
+	// ordering of them is a path that fails only at the root, so an unbounded
+	// search takes factorial time.
+	ka := newKey(t)
+	mk := func(key *ecdsa.PrivateKey) *x509.Certificate {
+		return issue(t, &x509.Certificate{Subject: pkix.Name{CommonName: "same"}, NotBefore: now.AddDate(-1, 0, 0), NotAfter: now.AddDate(1, 0, 0),
+			IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign, MaxPathLen: -1}, key, nil, key)
+	}
+	var crowd []*x509.Certificate
+	for i := 0; i < 19; i++ {
+		crowd = append(crowd, mk(ka))
+	}
+	leaf := issue(t, &x509.Certificate{Subject: pkix.Name{CommonName: "x"}, DNSNames: []string{"example.test"}, NotBefore: now.AddDate(0, -1, 0), NotAfter: now.AddDate(0, 1, 0)},
+		newKey(t), crowd[0], ka)
+	v := &verifier{roots: []*x509.Certificate{mk(newKey(t))}, inter: crowd, now: now, usage: x509.ExtKeyUsageServerAuth}
+	done := make(chan []*x509.Certificate, 1)
+	go func() { done <- v.search([]*x509.Certificate{leaf}) }()
+	select {
+	case res := <-done:
+		if res != nil {
+			t.Fatal("accepted")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the search did not stop: there is no bound on the work")
+	}
+	if v.spent != maxSignatureOps {
+		t.Errorf("%d signature checks, budget %d", v.spent, maxSignatureOps)
+	}
+	var ve *VerifyError
+	if !errors.As(v.best, &ve) {
+		t.Errorf("%v", v.best)
+	}
+	if _, err := VerifyChain(make([][]byte, maxPeerCerts+1), VerifyOptions{}); err == nil {
+		t.Error("more certificates than the limit were accepted")
+	}
+}

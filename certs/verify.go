@@ -62,13 +62,30 @@ type VerifyOptions struct {
 	Usage         x509.ExtKeyUsage    // ExtKeyUsageServerAuth or ExtKeyUsageClientAuth
 }
 
-const maxDepth = 10
+const (
+	maxDepth        = 10
+	maxPeerCerts    = 20  // certificates accepted from the peer
+	maxSignatureOps = 100 // signature checks one verification may spend
+)
+
+// weak says whether a signature algorithm is one TLS must not trust.
+// CheckSignature itself still accepts SHA-1, so it is refused here.
+func weak(a x509.SignatureAlgorithm) bool {
+	switch a {
+	case x509.MD2WithRSA, x509.MD5WithRSA, x509.SHA1WithRSA, x509.DSAWithSHA1, x509.ECDSAWithSHA1:
+		return true
+	}
+	return false
+}
 
 // VerifyChain checks a chain, leaf first, as DER. It returns the path that
 // was built, from the leaf to the trusted certificate that ends it.
 func VerifyChain(chain [][]byte, opts VerifyOptions) ([]*x509.Certificate, error) {
 	if len(chain) == 0 {
 		return nil, refuse(BadChain, "no certificate")
+	}
+	if len(chain) > maxPeerCerts {
+		return nil, refuse(BadChain, "%d certificates, at most %d are accepted", len(chain), maxPeerCerts)
 	}
 	var certs []*x509.Certificate
 	for i, der := range chain {
@@ -109,6 +126,7 @@ type verifier struct {
 
 	best      error
 	bestDepth int
+	spent     int // signature checks made
 }
 
 func (v *verifier) note(depth int, err error) {
@@ -161,6 +179,15 @@ func (v *verifier) search(path []*x509.Certificate) []*x509.Certificate {
 		if onPath(path, parent) {
 			return nil
 		}
+		if weak(cur.SignatureAlgorithm) {
+			v.note(len(path), refuse(BadSignature, "%s is signed with %s, which is not trusted", name(cur), cur.SignatureAlgorithm))
+			return nil
+		}
+		if v.spent >= maxSignatureOps {
+			v.note(len(path), refuse(BadChain, "more than %d signature checks: the chain is too tangled", maxSignatureOps))
+			return nil
+		}
+		v.spent++
 		if err := parent.CheckSignature(cur.SignatureAlgorithm, cur.RawTBSCertificate, cur.Signature); err != nil {
 			v.note(len(path), refuse(BadSignature, "%s is not signed by %s: %v", name(cur), name(parent), err))
 			return nil

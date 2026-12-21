@@ -7,10 +7,12 @@ import (
 	"runtime"
 )
 
-// SystemRoots reads the certificates the operating system trusts. The
-// standard library keeps its pool opaque, so they are read from where the
-// system keeps them: the keychain on macOS, the usual bundle files elsewhere;
-// SSL_CERT_FILE overrides both.
+// SystemRoots reads the certificates the operating system ships as trusted.
+// The standard library keeps its pool opaque, so they are read from where the
+// system keeps them: the system root keychain on macOS, the usual bundle files
+// elsewhere; SSL_CERT_FILE overrides both. The operating system's own
+// verifier also applies trust settings, distrust lists and revocation, which
+// this does not; a real client should use that.
 func SystemRoots() ([]*x509.Certificate, error) {
 	var pems [][]byte
 	if f := os.Getenv("SSL_CERT_FILE"); f != "" {
@@ -20,11 +22,14 @@ func SystemRoots() ([]*x509.Certificate, error) {
 		}
 		pems = append(pems, b)
 	} else if runtime.GOOS == "darwin" {
-		for _, kc := range []string{"/System/Library/Keychains/SystemRootCertificates.keychain", "/Library/Keychains/System.keychain"} {
-			if out, err := exec.Command("security", "find-certificate", "-a", "-p", kc).Output(); err == nil {
-				pems = append(pems, out)
-			}
+		// Only the roots Apple ships. The other keychains hold certificates
+		// that are present but not necessarily trusted for TLS, and their
+		// per-certificate trust settings are not applied here.
+		out, err := exec.Command("security", "find-certificate", "-a", "-p", "/System/Library/Keychains/SystemRootCertificates.keychain").Output()
+		if err != nil {
+			return nil, err
 		}
+		pems = append(pems, out)
 	} else {
 		for _, f := range []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"} {
 			if b, err := os.ReadFile(f); err == nil {
