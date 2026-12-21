@@ -298,3 +298,17 @@ func WriteFiles(dir string, ca *CA, server *Identity) error {
 	}
 	return nil
 }
+
+// nextCertificate returns the next CERTIFICATE block of PEM data.
+func nextCertificate(data []byte) (der, rest []byte, ok bool) {
+	for {
+		var block *pem.Block
+		block, data = pem.Decode(data)
+		if block == nil {
+			return nil, nil, false
+		}
+		if block.Type == "CERTIFICATE" {
+			return block.Bytes, data, true
+		}
+	}
+}
