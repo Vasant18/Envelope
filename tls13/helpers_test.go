@@ -99,9 +99,10 @@ type rawClient struct {
 	tx   *keysched.Transcript
 	msgs *record.MessageReader
 
-	clientHS, serverHS   *record.Protector
-	clientApp, serverApp *record.Protector // the keys after the handshake
-	appReader            *record.ProtectedReader
+	clientHS, serverHS         *record.Protector
+	clientApp, serverApp       *record.Protector // the keys after the handshake
+	clientSecret, serverSecret []byte            // the traffic secrets behind them
+	appReader                  *record.ProtectedReader
 
 	flight [4]record.Message // EncryptedExtensions, Certificate, CertificateVerify, Finished
 	leaf   *x509.Certificate
@@ -211,15 +212,16 @@ func (c *rawClient) readFlight(pool *x509.CertPool, name string) {
 	if err := sched.ExtractMaster(); err != nil {
 		c.t.Fatal(err)
 	}
-	clientSecret, serverSecret, err := sched.ApplicationTraffic(c.tx.Sum())
+	var err error
+	c.clientSecret, c.serverSecret, err = sched.ApplicationTraffic(c.tx.Sum())
 	if err != nil {
 		c.t.Fatal(err)
 	}
 	suite := c.kx.Keys.Suite
-	if c.clientApp, err = ProtectorFor(suite, clientSecret); err != nil {
+	if c.clientApp, err = ProtectorFor(suite, c.clientSecret); err != nil {
 		c.t.Fatal(err)
 	}
-	if c.serverApp, err = ProtectorFor(suite, serverSecret); err != nil {
+	if c.serverApp, err = ProtectorFor(suite, c.serverSecret); err != nil {
 		c.t.Fatal(err)
 	}
 	if c.finKey, err = keysched.FinishedKey(suite, c.kx.Keys.ClientSecret); err != nil {

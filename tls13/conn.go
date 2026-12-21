@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Vasant18/Envelope/aead"
+	"github.com/Vasant18/Envelope/keysched"
 	"github.com/Vasant18/Envelope/record"
 )
 
@@ -56,14 +58,28 @@ type Conn struct {
 	rd *record.Reader
 	wr *record.Writer
 
-	readMu  sync.Mutex
-	prd     *record.ProtectedReader
-	pending []byte // application data received and not yet read
-	partial []byte // the start of a handshake message after the handshake
-	readErr error  // sticky
+	// The traffic secrets in force, and how many times each has been replaced
+	// by a KeyUpdate. The read side is guarded by readMu, the write side by
+	// writeMu.
+	suite        keysched.Suite
+	clientRandom []byte
+	keyLog       *keysched.KeyLog
+	isClient     bool
+	updateAfter  uint64 // records per write key before an update of our own; 0: only at the cipher's limit
 
-	writeMu  sync.Mutex
-	writeErr error // sticky
+	readMu     sync.Mutex
+	prd        *record.ProtectedReader
+	readSecret []byte
+	readGen    int
+	pending    []byte // application data received and not yet read
+	partial    []byte // the start of a handshake message after the handshake
+	readErr    error  // sticky
+
+	writeMu     sync.Mutex
+	writeSecret []byte
+	writeGen    int
+	sealed      uint64 // records written under the current write key
+	writeErr    error  // sticky
 
 	closed atomic.Bool
 }
@@ -81,7 +97,7 @@ func Server(conn net.Conn, cfg *ServerConfig) *Conn {
 // ClientConn wraps a connection for the client side. The handshake runs on
 // first use.
 func ClientConn(conn net.Conn, cfg *ClientConfig) *Conn {
-	c := &Conn{conn: conn, ccfg: cfg}
+	c := &Conn{conn: conn, ccfg: cfg, isClient: true}
 	c.rd = record.NewReader(conn)
 	c.wr = record.NewWriter(conn)
 	return c
@@ -91,13 +107,40 @@ func ClientConn(conn net.Conn, cfg *ClientConfig) *Conn {
 // Every later call returns the same result.
 func (c *Conn) Handshake() error {
 	c.hsOnce.Do(func() {
+		// A handshake timeout is a deadline that is set only if the time runs
+		// out, so a deadline the caller set is never replaced.
+		var timer *time.Timer
+		if d := c.handshakeTimeout(); d > 0 {
+			timer = time.AfterFunc(d, func() { c.conn.SetDeadline(time.Unix(1, 0)) })
+		}
 		if c.ccfg != nil {
 			c.hsErr = c.clientHandshake()
 		} else {
 			c.hsErr = c.serverHandshake()
 		}
+		if timer != nil && !timer.Stop() && c.hsErr == nil {
+			// The deadline fired as the handshake ended: the connection is
+			// unusable, and saying so now is better than a failure later.
+			c.hsErr = errHandshakeTimeout
+			c.state.Store(nil)
+		}
 	})
 	return c.hsErr
+}
+
+type timeoutError struct{}
+
+func (timeoutError) Error() string   { return "tls13: the handshake did not finish in time" }
+func (timeoutError) Timeout() bool   { return true }
+func (timeoutError) Temporary() bool { return false }
+
+var errHandshakeTimeout error = timeoutError{}
+
+func (c *Conn) handshakeTimeout() time.Duration {
+	if c.ccfg != nil {
+		return c.ccfg.HandshakeTimeout
+	}
+	return c.cfg.HandshakeTimeout
 }
 
 // ConnectionState returns what the handshake negotiated; it is empty until
@@ -134,7 +177,19 @@ func (c *Conn) Read(p []byte) (int, error) {
 			c.readErr = c.readFailure(&record.Error{Alert: record.UnexpectedMessage, Reason: "too many records with no data in a row"})
 			break
 		}
-		c.readErr = c.readRecord()
+		err := c.readRecord()
+		if isTimeout(err) {
+			return 0, err // the reader keeps its place: a later Read carries on
+		}
+		c.readErr = err
+	}
+	if ae, ok := c.readErr.(*record.AlertError); ok && !ae.Closure() {
+		// The peer ended the connection with a fatal alert: nothing more goes out.
+		c.writeMu.Lock()
+		if c.writeErr == nil {
+			c.writeErr = ae
+		}
+		c.writeMu.Unlock()
 	}
 	if len(c.pending) > 0 {
 		n := copy(p, c.pending)
@@ -142,6 +197,11 @@ func (c *Conn) Read(p []byte) (int, error) {
 		return n, nil
 	}
 	return 0, c.readErr
+}
+
+func isTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
 }
 
 // readRecord reads one record into pending, or returns why the stream ended.
@@ -183,29 +243,125 @@ func (c *Conn) readFailure(err error) error {
 	if shouldAlert(err) {
 		c.writeMu.Lock()
 		c.sendAlert(AlertFor(err))
+		if c.writeErr == nil {
+			c.writeErr = err // a connection that ended in a fatal alert takes no more data
+		}
 		c.writeMu.Unlock()
 	}
 	return err
 }
 
-// Write sends p as application data, in as many records as it needs.
+// Write sends p as application data, in as many records as it needs. Before a
+// record that would take the write key past its limit, or past the number of
+// records the config allows, it moves to the next key with a KeyUpdate.
 func (c *Conn) Write(p []byte) (int, error) {
 	if err := c.Handshake(); err != nil {
 		return 0, err
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	if c.writeErr != nil {
+	sent := 0
+	for len(p) > 0 {
+		if c.writeErr != nil {
+			return sent, c.writeErr
+		}
+		if c.closed.Load() {
+			return sent, net.ErrClosed
+		}
+		if c.mustUpdate() {
+			if err := c.keyUpdateLocked(false); err != nil {
+				return sent, err
+			}
+		}
+		n := min(len(p), record.MaxPlaintext)
+		k, err := c.wr.Write(record.ApplicationData, p[:n])
+		sent += k
+		if err != nil {
+			c.writeErr = err
+			return sent, err
+		}
+		c.sealed++
+		p = p[n:]
+	}
+	if c.writeErr != nil && sent == 0 {
 		return 0, c.writeErr
 	}
-	if c.closed.Load() {
-		return 0, net.ErrClosed
+	return sent, nil
+}
+
+// mustUpdate says whether the next record should be the last under this key:
+// the config asked for a replacement after so many, or the cipher's own limit
+// is near (the KeyUpdate message is a record too).
+func (c *Conn) mustUpdate() bool {
+	if c.updateAfter > 0 && c.sealed >= c.updateAfter {
+		return true
 	}
-	n, err := c.wr.Write(record.ApplicationData, p)
+	limit := aead.RecordLimit(c.suite.ID)
+	return limit != ^uint64(0) && c.sealed+2 >= limit
+}
+
+// KeyUpdate moves the write direction to a new key now, and with requestPeer
+// asks the peer to move its own. Both happen on their own at the cipher's
+// record limit; this is for a caller that wants it sooner.
+func (c *Conn) KeyUpdate(requestPeer bool) error {
+	if err := c.Handshake(); err != nil {
+		return err
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.writeErr != nil {
+		return c.writeErr
+	}
+	return c.keyUpdateLocked(requestPeer)
+}
+
+// keyUpdateLocked sends a KeyUpdate under the current write key and moves to
+// the next one (RFC 8446, section 4.6.3). The caller holds writeMu.
+func (c *Conn) keyUpdateLocked(request bool) error {
+	body := byte(0)
+	if request {
+		body = 1
+	}
+	msg := record.Message{Type: record.KeyUpdate, Body: []byte{body}}
+	if _, err := c.wr.Write(record.Handshake, msg.Marshal()); err != nil {
+		c.writeErr = err
+		return err
+	}
+	next, err := keysched.NextTrafficSecret(c.suite, c.writeSecret)
 	if err != nil {
 		c.writeErr = err
+		return err
 	}
-	return n, err
+	prot, err := ProtectorFor(c.suite, next)
+	if err != nil {
+		c.writeErr = err
+		return err
+	}
+	c.wr.Protect(prot)
+	c.writeSecret, c.sealed = next, 0
+	c.writeGen++
+	if err := c.logTraffic(c.isClient, c.writeGen, next); err != nil {
+		c.writeErr = err
+		return err
+	}
+	return nil
+}
+
+// logTraffic writes a later traffic secret to the key log: the generation
+// after the one the handshake logged. client says whose direction it is.
+func (c *Conn) logTraffic(client bool, gen int, secret []byte) error {
+	label := "SERVER_TRAFFIC_SECRET_"
+	if client {
+		label = "CLIENT_TRAFFIC_SECRET_"
+	}
+	return c.keyLog.Log(label+fmt.Sprint(gen), c.clientRandom, secret)
+}
+
+// startTraffic records the application secrets of a finished handshake and
+// installs the protectors for them: read is the peer's direction.
+func (c *Conn) startTraffic(suite keysched.Suite, write, read []byte, random []byte, log *keysched.KeyLog, updateAfter uint64) {
+	c.suite, c.writeSecret, c.readSecret = suite, write, read
+	c.clientRandom, c.keyLog, c.updateAfter = append([]byte(nil), random...), log, updateAfter
 }
 
 // CloseWrite sends close_notify, so the peer knows the data is complete, and
@@ -271,10 +427,10 @@ func (l *listener) Accept() (net.Conn, error) {
 	return Server(c, l.cfg), nil
 }
 
-// postHandshake takes handshake messages that arrive after the handshake. A
-// client receives the tickets a server sends; this code does not use them yet,
-// so they are read and dropped. Anything else, and anything at all on the
-// server side, is out of place.
+// postHandshake takes handshake messages that arrive after the handshake: a
+// client receives the tickets a server sends (read and dropped; resumption is
+// a later part), and either side may receive a KeyUpdate. Anything else is
+// out of place.
 func (c *Conn) postHandshake(fragment []byte) error {
 	if len(fragment) == 0 {
 		return &record.Error{Alert: record.UnexpectedMessage, Reason: "an empty handshake record"}
@@ -287,11 +443,55 @@ func (c *Conn) postHandshake(fragment []byte) error {
 		}
 	}
 	c.partial = append([]byte(nil), rest...)
-	for _, m := range msgs {
-		if c.ccfg != nil && m.Type == record.NewSessionTicket {
-			continue
+	for i, m := range msgs {
+		switch {
+		case c.ccfg != nil && m.Type == record.NewSessionTicket:
+		case m.Type == record.KeyUpdate:
+			// Nothing may follow it under the old key: not another message,
+			// and not the start of one.
+			if i != len(msgs)-1 || len(c.partial) != 0 {
+				return &record.Error{Alert: record.UnexpectedMessage, Reason: "a KeyUpdate with more handshake data after it under the old key"}
+			}
+			if err := c.readKeyUpdate(m); err != nil {
+				return err
+			}
+		default:
+			return &record.Error{Alert: record.UnexpectedMessage, Reason: fmt.Sprintf("%s after the handshake, which this code does not handle", m.Type)}
 		}
-		return &record.Error{Alert: record.UnexpectedMessage, Reason: fmt.Sprintf("%s after the handshake, which this code does not handle", m.Type)}
+	}
+	return nil
+}
+
+// readKeyUpdate moves the read direction to the next key, and if the peer
+// asked for it answers with a KeyUpdate of its own.
+func (c *Conn) readKeyUpdate(m record.Message) error {
+	if len(m.Body) != 1 {
+		return &record.Error{Alert: record.DecodeError, Reason: fmt.Sprintf("a KeyUpdate of %d bytes, want 1", len(m.Body))}
+	}
+	if m.Body[0] > 1 {
+		return &record.Error{Alert: record.IllegalParameter, Reason: fmt.Sprintf("a KeyUpdate asking for %d", m.Body[0])}
+	}
+	next, err := keysched.NextTrafficSecret(c.suite, c.readSecret)
+	if err != nil {
+		return err
+	}
+	prot, err := ProtectorFor(c.suite, next)
+	if err != nil {
+		return err
+	}
+	c.prd = record.NewProtectedReader(c.rd, prot)
+	c.readSecret = next
+	c.readGen++
+	if err := c.logTraffic(!c.isClient, c.readGen, next); err != nil {
+		return err
+	}
+	if m.Body[0] == 1 {
+		c.writeMu.Lock()
+		defer c.writeMu.Unlock()
+		if c.writeErr != nil {
+			return nil
+		}
+		return c.keyUpdateLocked(false)
 	}
 	return nil
 }

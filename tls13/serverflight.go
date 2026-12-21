@@ -210,6 +210,7 @@ func (c *Conn) serverHandshake() error {
 	tx.Add(msg.Raw)
 
 	c.prd = record.NewProtectedReader(c.rd, clientAppProt)
+	c.startTraffic(keys.Suite, serverApp, clientApp, hs.ClientHello.Random[:], cfg.KeyLog, cfg.KeyUpdateAfter)
 	c.state.Store(&ConnectionState{
 		Version:           handshake.VersionTLS13,
 		CipherSuite:       neg.Suite,

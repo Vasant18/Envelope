@@ -38,6 +38,10 @@ type ClientConfig struct {
 	// Identity is the certificate and key sent if the server asks for one.
 	Identity *certs.Identity
 
+	// HandshakeTimeout and KeyUpdateAfter are as in ServerConfig.
+	HandshakeTimeout time.Duration
+	KeyUpdateAfter   uint64
+
 	// Now is the clock the certificates are checked against; the default is
 	// time.Now.
 	Now func() time.Time

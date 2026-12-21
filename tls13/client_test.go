@@ -301,8 +301,9 @@ func TestClientPostHandshakeFaults(t *testing.T) {
 		send func(srv *Conn)
 		want record.AlertDescription
 	}{
-		"a KeyUpdate this code does not handle": {func(srv *Conn) {
-			srv.wr.Write(record.Handshake, record.Message{Type: record.KeyUpdate, Body: []byte{0}}.Marshal())
+		"a KeyUpdate with another message after it": {func(srv *Conn) {
+			ku := record.Message{Type: record.KeyUpdate, Body: []byte{0}}.Marshal()
+			srv.wr.Write(record.Handshake, append(ku, record.Message{Type: record.Finished, Body: make([]byte, 32)}.Marshal()...))
 		}, record.UnexpectedMessage},
 		"a Finished": {func(srv *Conn) {
 			srv.wr.Write(record.Handshake, record.Message{Type: record.Finished, Body: make([]byte, 32)}.Marshal())

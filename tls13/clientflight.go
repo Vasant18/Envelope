@@ -309,6 +309,7 @@ func (c *Conn) clientHandshake() error {
 	}
 	c.wr.Protect(clientAppProt)
 	c.prd = record.NewProtectedReader(c.rd, serverAppProt)
+	c.startTraffic(keys.Suite, clientApp, serverApp, cl.Hello.Random[:], cfg.KeyLog, cfg.KeyUpdateAfter)
 
 	state := &ConnectionState{
 		Version:           handshake.VersionTLS13,

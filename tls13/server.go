@@ -41,6 +41,17 @@ type ServerConfig struct {
 	// selection, unchanged.
 	ExtraExtensions []handshake.Extension
 
+	// HandshakeTimeout bounds the handshake: if it has not finished by then,
+	// the connection's deadline is set to the past and the handshake fails
+	// with a timeout. A deadline the caller set is left alone until then.
+	// Zero is no limit.
+	HandshakeTimeout time.Duration
+
+	// KeyUpdateAfter replaces the write key after this many records, with a
+	// KeyUpdate, instead of waiting for the cipher's limit (about 2^24.5
+	// records for AES-GCM, none for ChaCha20-Poly1305). Zero is the limit only.
+	KeyUpdateAfter uint64
+
 	// PadBlock pads every protected record to a multiple of this many bytes,
 	// as far as the record limit allows; zero is no padding.
 	PadBlock int
