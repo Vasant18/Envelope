@@ -7,10 +7,12 @@ import (
 	"io"
 	"net"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Vasant18/Envelope/keysched"
 	"github.com/Vasant18/Envelope/tls13"
 )
 
@@ -39,7 +41,7 @@ func TestKeyxDemoShowsBothSidesAgreeing(t *testing.T) {
 	if err := keyxDemo(&out); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Client -> server: ClientHello", "A = ", "Server -> client: ServerHello", "B = ", "equal: true"} {
+	for _, want := range []string{"Client -> server: ClientHello", "A = ", "Server -> client: ServerHello", "B = ", "equal: true", "The key schedule turns it into the handshake keys", "server_handshake_traffic_secret equal on both sides: true"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("demo output lacks %q:\n%s", want, out.String())
 		}
@@ -47,7 +49,8 @@ func TestKeyxDemoShowsBothSidesAgreeing(t *testing.T) {
 }
 
 func TestKeyxListenerWithGoClient(t *testing.T) {
-	addr, finish := startKeyx(t, &tls13.ServerConfig{}, 300*time.Millisecond)
+	var ourLog bytes.Buffer
+	addr, finish := startKeyx(t, &tls13.ServerConfig{KeyLog: keysched.NewKeyLog(&ourLog)}, 300*time.Millisecond)
 	var keylog bytes.Buffer
 	cl := tls.Client(mustDial(t, addr), &tls.Config{ServerName: "localhost", RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS13, KeyLogWriter: &keylog})
 	if err := cl.Handshake(); err == nil {
@@ -66,6 +69,13 @@ func TestKeyxListenerWithGoClient(t *testing.T) {
 	}
 	if !strings.Contains(keylog.String(), "SERVER_HANDSHAKE_TRAFFIC_SECRET") {
 		t.Error("Go's client did not accept the ServerHello")
+	}
+	// What the listener logged for Wireshark is exactly what Go's client logged.
+	if got, want := sortedLines(ourLog.String()), sortedLines(keylog.String()); got != want || got == "" {
+		t.Errorf("key logs differ:\nours:\n%s\nGo's:\n%s", ourLog.String(), keylog.String())
+	}
+	if !strings.Contains(out, "handshake keys   client and server traffic secrets derived") {
+		t.Errorf("output does not mention the derived keys:\n%s", out)
 	}
 	// The whole shared secret is a real client's: only its ends are printed.
 	for _, line := range strings.Split(out, "\n") {
@@ -122,4 +132,20 @@ func mustDial(t *testing.T, addr string) net.Conn {
 	t.Cleanup(func() { c.Close() })
 	c.SetDeadline(time.Now().Add(5 * time.Second))
 	return c
+}
+
+func sortedLines(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	sort.Strings(lines)
+	return strings.Join(lines, "\n")
+}
+
+func TestScheduleReplayMatchesTheRFC(t *testing.T) {
+	var out bytes.Buffer
+	if err := scheduleReplay(&out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if strings.Contains(out.String(), "✗") || strings.Count(out.String(), "  ✓\n") != 19 {
+		t.Errorf("%d checked values, a mismatch is marked:\n%s", strings.Count(out.String(), "  ✓\n"), out.String())
+	}
 }

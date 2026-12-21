@@ -29,7 +29,7 @@ cleanup() {
 trap cleanup EXIT
 
 go build -o "$work/envelope" ./cmd/envelope
-"$work/envelope" keyx -listen 127.0.0.1:17704 -groups x25519,p256 >"$work/both.out" 2>/dev/null &
+"$work/envelope" keyx -listen 127.0.0.1:17704 -groups x25519,p256 -keylog "$work/ours.log" >"$work/both.out" 2>/dev/null &
 "$work/envelope" keyx -listen 127.0.0.1:17705 -groups x25519 >"$work/x25519.out" 2>/dev/null &
 sleep 1
 
@@ -72,6 +72,14 @@ echo "== openssl s_client, -tls1_2"
 client 17704 "$work/k5" -tls1_2
 echo "== openssl s_client, -groups P-256:X25519 against the x25519-only server"
 client 17705 "$work/k6" -tls1_3 -groups P-256:X25519
+# The same handshake with each of the three suites. OpenSSL derives its
+# handshake secrets from its own copy of the shared secret and the hellos,
+# so a line of its key log that appears in ours, to the last digit, means
+# the whole chain, key exchange to transcript to schedule, agrees.
+for suite in TLS_AES_128_GCM_SHA256 TLS_AES_256_GCM_SHA384 TLS_CHACHA20_POLY1305_SHA256; do
+  echo "== openssl s_client, -ciphersuites $suite"
+  client 17704 "$work/ks-$suite" -tls1_3 -ciphersuites $suite
+done
 echo "== curl"
 curl -sk --http1.1 -m 3 -o /dev/null "https://127.0.0.1:17704/" || true
 sleep 0.6
@@ -91,5 +99,15 @@ check  "TLS 1.2 client: protocol_version"               "$work/both.out" 'sent a
 check  "TLS 1.2 client: OpenSSL saw the alert"          "$work/k5.out" 'alert protocol version'
 check  "no share for the group the server wants"        "$work/x25519.out" 'needs a HelloRetryRequest'
 check  "...and OpenSSL saw handshake_failure"           "$work/k6.out" 'alert handshake failure'
+for suite in TLS_AES_128_GCM_SHA256 TLS_AES_256_GCM_SHA384 TLS_CHACHA20_POLY1305_SHA256; do
+  line=$(grep '^SERVER_HANDSHAKE_TRAFFIC_SECRET ' "$work/ks-$suite" || true)
+  if [ -n "$line" ] && grep -qxF "$line" "$work/ours.log"; then
+    echo "ok   $suite: OpenSSL's server handshake secret is the one we derived"
+  else
+    echo "FAIL $suite: OpenSSL's server handshake secret is not in our key log"
+    fail=1
+  fi
+  check  "$suite: the server chose it" "$work/both.out" "TLS_${suite#TLS_} \(0x13"
+done
 check  "curl was answered too"                          "$work/both.out" 'connection [0-9]+ .*'
 exit $fail

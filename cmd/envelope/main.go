@@ -16,6 +16,7 @@ commands:
   sniff -listen addr         wait for a client, decode its ClientHello, hang up
   keyx                       the key exchange, both ends in one process
   keyx -listen addr          answer a client's ClientHello with a ServerHello
+  schedule                   replay RFC 8448's handshake through the key schedule
 `
 
 func main() {
@@ -35,6 +36,8 @@ func main() {
 		err = runSniff(os.Args[2:])
 	case "keyx":
 		err = runKeyx(os.Args[2:])
+	case "schedule":
+		err = runSchedule(os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return

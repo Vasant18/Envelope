@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Vasant18/Envelope/handshake"
+	"github.com/Vasant18/Envelope/keysched"
 	"github.com/Vasant18/Envelope/record"
 	"github.com/Vasant18/Envelope/tls13"
 )
@@ -26,6 +27,7 @@ func runKeyx(args []string) error {
 	once := fs.Bool("once", false, "with -listen: exit after the first connection")
 	groups := fs.String("groups", "x25519,p256", "with -listen: groups the server accepts, in order of preference")
 	timeout := fs.Duration("timeout", 10*time.Second, "with -listen: how long a client may take to send its ClientHello")
+	keylog := fs.String("keylog", os.Getenv("SSLKEYLOGFILE"), "with -listen: append the handshake traffic secrets to this file, in the format Wireshark reads (default: $SSLKEYLOGFILE)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -45,6 +47,15 @@ func runKeyx(args []string) error {
 		default:
 			return fmt.Errorf("keyx: unknown group %q (want x25519 or p256)", name)
 		}
+	}
+	if *keylog != "" {
+		log, closer, err := keysched.OpenKeyLog(*keylog)
+		if err != nil {
+			return err
+		}
+		defer closer.Close()
+		cfg.KeyLog = log
+		fmt.Fprintf(os.Stderr, "keyx: handshake secrets go to %s\n", *keylog)
 	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
@@ -93,6 +104,25 @@ func keyxDemo(w io.Writer) error {
 	fmt.Fprintf(w, "  client, from a and B   %s\n", hex.EncodeToString(kx.SharedSecret))
 	fmt.Fprintf(w, "  equal: %v. Neither the secret nor a or b crossed the wire.\n\n", bytes.Equal(neg.SharedSecret, kx.SharedSecret))
 
+	// The same secret is not the key: the schedule mixes in the transcript.
+	srvMsg, err := neg.Hello.Message()
+	if err != nil {
+		return err
+	}
+	chMsg, err := client.Hello.Message()
+	if err != nil {
+		return err
+	}
+	serverKeys, err := tls13.HandshakeKeysFor(neg.Suite, neg.SharedSecret, chMsg.Raw, srvMsg.Raw)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "== The key schedule turns it into the handshake keys ==\n")
+	fmt.Fprintf(w, "  transcript hash of ClientHello and ServerHello  %s\n", hex.EncodeToString(serverKeys.Transcript.Sum()))
+	fmt.Fprintf(w, "  server's  client_handshake_traffic_secret       %s\n", hex.EncodeToString(serverKeys.ClientSecret))
+	fmt.Fprintf(w, "  client's  client_handshake_traffic_secret       %s\n", hex.EncodeToString(kx.Keys.ClientSecret))
+	fmt.Fprintf(w, "  server_handshake_traffic_secret equal on both sides: %v\n", bytes.Equal(serverKeys.ServerSecret, kx.Keys.ServerSecret))
+	fmt.Fprintf(w, "  Change one byte of either hello and every secret after it changes.\n")
 	return nil
 }
 
@@ -124,7 +154,12 @@ func serveKeyx(ln net.Listener, out io.Writer, cfg *tls13.ServerConfig, once boo
 func keyxConn(c net.Conn, id int, out *bytes.Buffer, cfg *tls13.ServerConfig, timeout, reactionWait time.Duration) {
 	fmt.Fprintf(out, "connection %d from %s\n", id, c.RemoteAddr())
 	c.SetDeadline(time.Now().Add(timeout))
-	ch, neg, err := tls13.ServeKeyExchange(c, cfg)
+	hs, err := tls13.ServeKeyExchange(c, cfg)
+	var ch *handshake.ClientHello
+	var neg *tls13.Negotiated
+	if hs != nil {
+		ch, neg = hs.ClientHello, hs.Negotiated
+	}
 	if ch != nil {
 		var shares []string
 		for _, k := range ch.KeyShares {
@@ -151,6 +186,7 @@ func keyxConn(c net.Conn, id int, out *bytes.Buffer, cfg *tls13.ServerConfig, ti
 	fmt.Fprintf(out, "  A (client share) %s\n", hex.EncodeToString(neg.ClientShare))
 	fmt.Fprintf(out, "  B (server share) %s\n", hex.EncodeToString(neg.ServerShare))
 	fmt.Fprintf(out, "  shared secret    %s (%d bytes; only the ends are shown)\n", shortHex(neg.SharedSecret), len(neg.SharedSecret))
+	fmt.Fprintf(out, "  handshake keys   client and server traffic secrets derived (%d bytes each, not printed)\n", len(hs.Keys.ClientSecret))
 
 	c.SetReadDeadline(time.Now().Add(reactionWait))
 	rec, err := record.NewReader(c).Read()
