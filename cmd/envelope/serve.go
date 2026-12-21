@@ -38,6 +38,8 @@ func runServe(args []string) error {
 	timeout := fs.Duration("timeout", 10*time.Second, "how long a client may take to finish the handshake")
 	clientCA := fs.String("clientca", "", "PEM file of the CAs client certificates are checked against (mutual TLS)")
 	clientAuth := fs.String("clientauth", "", "ask clients for a certificate: request or require (needs -clientca)")
+	tickets := fs.Bool("tickets", true, "give clients session tickets, so a later connection can resume (a new ticket key at every start)")
+	ticketLife := fs.Duration("ticketlife", 24*time.Hour, "how long a session ticket is good for (at most 7 days)")
 	keylog := fs.String("keylog", os.Getenv("SSLKEYLOGFILE"), "append the traffic secrets to this file, in the format Wireshark reads (default: $SSLKEYLOGFILE)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -55,6 +57,13 @@ func runServe(args []string) error {
 	}
 	if cfg.Groups, err = parseGroups(*groups); err != nil {
 		return err
+	}
+	if *tickets {
+		key, err := tls13.NewTicketKey()
+		if err != nil {
+			return err
+		}
+		cfg.SessionTickets, cfg.TicketKeys, cfg.TicketLifetime = true, []tls13.TicketKey{key}, *ticketLife
 	}
 	switch *clientAuth {
 	case "":
@@ -196,9 +205,12 @@ func serveTLS(ln net.Listener, cfg *tls13.ServerConfig, log io.Writer, handshake
 			if len(st.PeerCertificates) > 0 {
 				who = fmt.Sprintf("  client=%q", st.PeerCertificates[0].Subject.CommonName)
 			}
+			sig := handshake.SignatureSchemeName(st.SignatureScheme)
+			if st.Resumed {
+				sig = "resumed"
+			}
 			logf("%s  TLS 1.3  %s  %s  %s  server_name=%q  alpn=%q%s", raw.RemoteAddr(),
-				handshake.CipherSuiteName(st.CipherSuite), handshake.GroupName(st.Group),
-				handshake.SignatureSchemeName(st.SignatureScheme), st.ServerName, st.ALPN, who)
+				handshake.CipherSuiteName(st.CipherSuite), handshake.GroupName(st.Group), sig, st.ServerName, st.ALPN, who)
 			select {
 			case ready.conns <- c:
 			case <-ready.done:
@@ -249,7 +261,11 @@ func handler() http.Handler {
 			st := c.ConnectionState()
 			fmt.Fprintf(w, "cipher suite         %s\n", handshake.CipherSuiteName(st.CipherSuite))
 			fmt.Fprintf(w, "key exchange         %s\n", handshake.GroupName(st.Group))
-			fmt.Fprintf(w, "server signature     %s\n", handshake.SignatureSchemeName(st.SignatureScheme))
+			if st.Resumed {
+				fmt.Fprintf(w, "handshake            resumed from a session ticket: no certificate, no signature\n")
+			} else {
+				fmt.Fprintf(w, "server signature     %s\n", handshake.SignatureSchemeName(st.SignatureScheme))
+			}
 			fmt.Fprintf(w, "server_name          %q\n", st.ServerName)
 			fmt.Fprintf(w, "application protocol %q\n", st.ALPN)
 			fmt.Fprintf(w, "client random        %x\n", st.ClientRandom)

@@ -63,6 +63,8 @@ type getOptions struct {
 	timeout                                time.Duration
 	keylog                                 *keysched.KeyLog
 	now                                    func() time.Time
+	cache                                  tls13.SessionCache          // tickets kept between fetches
+	onConn                                 func(tls13.ConnectionState) // told of each connection made
 }
 
 func loadRoots(file string) ([]*x509.Certificate, error) {
@@ -96,7 +98,7 @@ func doGet(stdout, stderr io.Writer, rawURL string, o getOptions) error {
 	if u.Scheme != "https" {
 		return fmt.Errorf("get: only https URLs, not %q", u.Scheme)
 	}
-	base := tls13.ClientConfig{ALPN: []string{"http/1.1"}, InsecureSkipVerify: o.insecure, KeyLog: o.keylog, Now: o.now}
+	base := tls13.ClientConfig{ALPN: []string{"http/1.1"}, InsecureSkipVerify: o.insecure, KeyLog: o.keylog, Now: o.now, SessionCache: o.cache}
 	if !o.insecure {
 		roots, err := loadRoots(o.roots)
 		if err != nil {
@@ -140,6 +142,9 @@ func doGet(stdout, stderr io.Writer, rawURL string, o getOptions) error {
 			mu.Lock()
 			seen = append(seen, c.ConnectionState())
 			mu.Unlock()
+			if o.onConn != nil {
+				o.onConn(c.ConnectionState())
+			}
 			return c, nil
 		},
 		// The only connections this client makes are TLS ones: a plain
@@ -210,7 +215,11 @@ func doGet(stdout, stderr io.Writer, rawURL string, o getOptions) error {
 }
 
 func describeConnection(w io.Writer, st tls13.ConnectionState, unverified bool) {
-	fmt.Fprintf(w, "* TLS 1.3, %s, key exchange %s, server signature %s\n", handshake.CipherSuiteName(st.CipherSuite), handshake.GroupName(st.Group), handshake.SignatureSchemeName(st.SignatureScheme))
+	if st.Resumed {
+		fmt.Fprintf(w, "* TLS 1.3, %s, key exchange %s, resumed from a session ticket: no certificate was sent, so these are the ones of the session it continues\n", handshake.CipherSuiteName(st.CipherSuite), handshake.GroupName(st.Group))
+	} else {
+		fmt.Fprintf(w, "* TLS 1.3, %s, key exchange %s, server signature %s\n", handshake.CipherSuiteName(st.CipherSuite), handshake.GroupName(st.Group), handshake.SignatureSchemeName(st.SignatureScheme))
+	}
 	if st.ALPN != "" {
 		fmt.Fprintf(w, "* application protocol %s\n", st.ALPN)
 	}
