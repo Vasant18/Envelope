@@ -220,3 +220,32 @@ func TestGetRealSites(t *testing.T) {
 		})
 	}
 }
+
+func TestGetFollowsRedirectsOnlyToHTTPSAndOnlyWhenAsked(t *testing.T) {
+	dir := certDir(t, "ecdsa-p256")
+	url, _ := serveFrom(t, dir, tls13.NoClientCert)
+	roots := filepath.Join(dir, "ca.pem")
+
+	// By default a redirect is shown and not followed.
+	out, errOut, err := get(t, url+"/redirect?to=/big%3Fn%3D10", getOptions{roots: roots, headers: true})
+	if err != nil || out != "" && !strings.Contains(out, "Found") || !strings.Contains(errOut, "302 Found") || !strings.Contains(errOut, "Location: /big?n=10") {
+		t.Errorf("%v\n%s\n%s", err, out, errOut)
+	}
+	// With -L it goes to an https URL on the same server.
+	out, _, err = get(t, url+"/redirect?to=/big%3Fn%3D10", getOptions{roots: roots, follow: true})
+	if err != nil || out != "0123456789" {
+		t.Errorf("%q %v", out, err)
+	}
+	// A redirect to plain http is refused, and no plain connection is made.
+	_, _, err = get(t, url+"/redirect?to=http://127.0.0.1:1/", getOptions{roots: roots, follow: true})
+	if err == nil || !strings.Contains(err.Error(), "not encrypted") {
+		t.Errorf("a redirect to http: %v", err)
+	}
+	// A chain of redirects is followed up to a limit.
+	if out, _, err := get(t, url+"/hop?n=4", getOptions{roots: roots, follow: true}); err != nil || out != "arrived\n" {
+		t.Errorf("4 hops: %q %v", out, err)
+	}
+	if _, _, err := get(t, url+"/hop?n=30", getOptions{roots: roots, follow: true}); err == nil || !strings.Contains(err.Error(), "more than 10 redirects") {
+		t.Errorf("30 hops: %v", err)
+	}
+}

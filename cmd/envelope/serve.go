@@ -252,7 +252,7 @@ func handler() http.Handler {
 			}
 		}
 		fmt.Fprintf(w, "\nrequest              %s %s %s\n", r.Method, r.URL.RequestURI(), r.Proto)
-		fmt.Fprintf(w, "\nTry /big?n=1000000 for a download of that many bytes, or POST to /echo.\n")
+		fmt.Fprintf(w, "\nTry /big?n=1000000 for a download of that many bytes, POST to /echo, or /redirect?to=/ .\n")
 	})
 	mux.HandleFunc("/big", func(w http.ResponseWriter, r *http.Request) {
 		n, err := strconv.Atoi(r.URL.Query().Get("n"))
@@ -277,6 +277,17 @@ func handler() http.Handler {
 			}
 			n -= k
 		}
+	})
+	mux.HandleFunc("/redirect", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, r.URL.Query().Get("to"), http.StatusFound)
+	})
+	mux.HandleFunc("/hop", func(w http.ResponseWriter, r *http.Request) {
+		n, _ := strconv.Atoi(r.URL.Query().Get("n"))
+		if n <= 0 {
+			fmt.Fprintln(w, "arrived")
+			return
+		}
+		http.Redirect(w, r, fmt.Sprintf("/hop?n=%d", n-1), http.StatusFound)
 	})
 	mux.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

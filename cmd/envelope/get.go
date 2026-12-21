@@ -37,6 +37,7 @@ func runGet(args []string) error {
 	fs.StringVar(&o.method, "X", "GET", "request method")
 	fs.StringVar(&o.data, "d", "", "request body")
 	fs.StringVar(&o.output, "o", "", "write the body to this file instead of standard output")
+	fs.BoolVar(&o.follow, "L", false, "follow redirects, to https URLs only (up to 10)")
 	fs.DurationVar(&o.timeout, "timeout", 20*time.Second, "give up after this long")
 	keylog := fs.String("keylog", os.Getenv("SSLKEYLOGFILE"), "append the traffic secrets to this file, in the format Wireshark reads (default: $SSLKEYLOGFILE)")
 	if err := fs.Parse(args); err != nil {
@@ -58,7 +59,7 @@ func runGet(args []string) error {
 
 type getOptions struct {
 	roots, cert, key, method, data, output string
-	insecure, verbose, headers             bool
+	insecure, verbose, headers, follow     bool
 	timeout                                time.Duration
 	keylog                                 *keysched.KeyLog
 	now                                    func() time.Time
@@ -141,6 +142,11 @@ func doGet(stdout, stderr io.Writer, rawURL string, o getOptions) error {
 			mu.Unlock()
 			return c, nil
 		},
+		// The only connections this client makes are TLS ones: a plain
+		// connection, which a redirect to http:// would need, is refused.
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return nil, errors.New("get: plain-text connections are refused")
+		},
 		ForceAttemptHTTP2: false,
 	}
 	defer transport.CloseIdleConnections()
@@ -155,7 +161,18 @@ func doGet(stdout, stderr io.Writer, rawURL string, o getOptions) error {
 		return err
 	}
 	req.Header.Set("User-Agent", "envelope/1")
-	resp, err := (&http.Client{Transport: transport}).Do(req)
+	client := &http.Client{Transport: transport, CheckRedirect: func(next *http.Request, via []*http.Request) error {
+		switch {
+		case !o.follow:
+			return http.ErrUseLastResponse
+		case next.URL.Scheme != "https":
+			return fmt.Errorf("get: refusing to follow a redirect to %s://, which is not encrypted", next.URL.Scheme)
+		case len(via) >= 10:
+			return errors.New("get: more than 10 redirects")
+		}
+		return nil
+	}}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
