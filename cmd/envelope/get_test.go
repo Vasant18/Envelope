@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/x509"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -236,10 +237,14 @@ func TestGetFollowsRedirectsOnlyToHTTPSAndOnlyWhenAsked(t *testing.T) {
 	if err != nil || out != "0123456789" {
 		t.Errorf("%q %v", out, err)
 	}
-	// A redirect to plain http is refused, and no plain connection is made.
-	_, _, err = get(t, url+"/redirect?to=http://127.0.0.1:1/", getOptions{roots: roots, follow: true})
-	if err == nil || !strings.Contains(err.Error(), "not encrypted") {
-		t.Errorf("a redirect to http: %v", err)
+	// The demo server will not redirect off itself.
+	if out, _, err := get(t, url+"/redirect?to=http://evil.test/", getOptions{roots: roots, headers: true}); err != nil || !strings.Contains(out, "must be a path") {
+		t.Errorf("an open redirect: %q %v", out, err)
+	}
+	for _, to := range []string{"//evil.test/", "/%5Cevil.test"} {
+		if out, _, err := get(t, url+"/redirect?to="+to, getOptions{roots: roots}); err != nil || strings.Contains(out, "Found") {
+			t.Errorf("%s: %q %v", to, out, err)
+		}
 	}
 	// A chain of redirects is followed up to a limit.
 	if out, _, err := get(t, url+"/hop?n=4", getOptions{roots: roots, follow: true}); err != nil || out != "arrived\n" {
@@ -247,5 +252,47 @@ func TestGetFollowsRedirectsOnlyToHTTPSAndOnlyWhenAsked(t *testing.T) {
 	}
 	if _, _, err := get(t, url+"/hop?n=30", getOptions{roots: roots, follow: true}); err == nil || !strings.Contains(err.Error(), "more than 10 redirects") {
 		t.Errorf("30 hops: %v", err)
+	}
+}
+
+// A server that redirects to plain http, which the client must not follow:
+// nothing listens there, and no connection may even be tried.
+func TestGetDoesNotFollowARedirectToPlainHTTP(t *testing.T) {
+	dir := certDir(t, "ecdsa-p256")
+	id, err := certs.LoadIdentity(filepath.Join(dir, "server.pem"), filepath.Join(dir, "server.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plain net.Listener
+	if plain, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close()
+	reached := make(chan struct{}, 1)
+	go func() {
+		if c, err := plain.Accept(); err == nil {
+			reached <- struct{}{}
+			c.Close()
+		}
+	}()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://"+plain.Addr().String()+"/", http.StatusFound)
+	})}
+	go srv.Serve(tls13.Listen(ln, &tls13.ServerConfig{Identity: id, ALPN: []string{"http/1.1"}}))
+	defer srv.Close()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+
+	_, _, err = get(t, "https://localhost:"+port+"/", getOptions{roots: filepath.Join(dir, "ca.pem"), follow: true})
+	if err == nil || !strings.Contains(err.Error(), "not encrypted") {
+		t.Errorf("a redirect to http: %v", err)
+	}
+	select {
+	case <-reached:
+		t.Error("the client opened a plain connection")
+	case <-time.After(300 * time.Millisecond):
 	}
 }

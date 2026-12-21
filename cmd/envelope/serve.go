@@ -278,8 +278,15 @@ func handler() http.Handler {
 			n -= k
 		}
 	})
+	// Only to a path on this server: a demo page that redirects anywhere is an
+	// open redirect.
 	mux.HandleFunc("/redirect", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, r.URL.Query().Get("to"), http.StatusFound)
+		to := r.URL.Query().Get("to")
+		if !strings.HasPrefix(to, "/") || strings.HasPrefix(to, "//") || strings.HasPrefix(to, "/\\") {
+			http.Error(w, "to must be a path on this server, such as /", http.StatusBadRequest)
+			return
+		}
+		http.Redirect(w, r, to, http.StatusFound)
 	})
 	mux.HandleFunc("/hop", func(w http.ResponseWriter, r *http.Request) {
 		n, _ := strconv.Atoi(r.URL.Query().Get("n"))
