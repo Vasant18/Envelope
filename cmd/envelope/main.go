@@ -9,7 +9,9 @@ import (
 const usage = `usage: envelope <command> [args]
 
 commands:
-  lab [dh|brute|mitm|aead]   L0 crypto lab; no argument runs every part
+  lab [dh|brute|mitm|aead]   crypto lab; no argument runs every part
+  records [-hex] <file|->    parse a captured stream of TLS records and print them
+  tap -target host:port      relay TCP and print the TLS records passing through
 `
 
 func main() {
@@ -21,6 +23,10 @@ func main() {
 	switch os.Args[1] {
 	case "lab":
 		err = runLab(os.Args[2:])
+	case "records":
+		err = runRecords(os.Args[2:])
+	case "tap":
+		err = runTap(os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return

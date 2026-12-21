@@ -16,5 +16,31 @@ ports.
 | What | Port | Lives |
 |---|---|---|
 | `go test ./...` | random loopback ports | for each test only |
+| `scripts/tap.sh` | `127.0.0.1:17701` (the tap), `127.0.0.1:17702` (an `openssl s_server`) | until the script ends |
+| `envelope tap` by hand | `127.0.0.1:17701` unless `-listen` says otherwise | until stopped |
 
-No level opens a fixed port yet. Each level that does adds its row here.
+Before a script, check its ports are free:
+
+```
+lsof -nP -iTCP:17701 -iTCP:17702 -sTCP:LISTEN
+```
+
+`scripts/tap.sh` needs `openssl` and `curl`, builds the binary into a
+temporary directory, and stops what it started when it ends, pass or fail.
+If it is killed, stop the leftovers by port, not by name:
+`kill $(lsof -ti :17702 -sTCP:LISTEN)`.
+
+The tap also reaches the real internet if you point it there:
+
+```
+go run ./cmd/envelope tap -target example.com:443
+openssl s_client -connect 127.0.0.1:17701 -servername example.com
+```
+
+## Tests
+
+```
+go test ./...
+go test -race ./...
+go test ./record -run '^$' -fuzz FuzzReader -fuzztime 30s
+```
