@@ -465,7 +465,7 @@ func TestNewClientBuildsAReadableClientHello(t *testing.T) {
 	if len(ch.KeyShares) != 1 || ch.KeyShares[0].Group != handshake.GroupSecp256r1 || len(ch.KeyShares[0].Data) != 65 {
 		t.Errorf("key shares %+v", ch.KeyShares)
 	}
-	if len(ch.SupportedGroups) != 2 || len(ch.SignatureAlgorithms) != 3 {
+	if len(ch.SupportedGroups) != 2 || len(ch.SignatureAlgorithms) != 7 {
 		t.Errorf("groups %x, signature algorithms %x", ch.SupportedGroups, ch.SignatureAlgorithms)
 	}
 	// A pre-shared key must be last, and this one has none; key_share is.
@@ -644,7 +644,7 @@ func TestServeKeyExchangeAnswersFaultsWithTheRightAlert(t *testing.T) {
 	}
 }
 
-func helloBytes(t *testing.T, ch *handshake.ClientHello) []byte {
+func helloBytes(t testing.TB, ch *handshake.ClientHello) []byte {
 	t.Helper()
 	msg, err := ch.Message()
 	if err != nil {

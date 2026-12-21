@@ -36,7 +36,7 @@ type Client struct {
 }
 
 // signatureAlgorithms is what this client offers to verify, in order.
-var signatureAlgorithms = []uint16{0x0403, 0x0807, 0x0804}
+var signatureAlgorithms = []uint16{ECDSAP256SHA256, ECDSAP384SHA384, ECDSAP521SHA512, Ed25519Scheme, RSAPSSSHA256, RSAPSSSHA384, RSAPSSSHA512}
 
 // NewClient builds a ClientHello with a fresh key share.
 func NewClient(cfg ClientConfig) (*Client, error) {
@@ -53,7 +53,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 			return nil, fmt.Errorf("tls13: group %s is not implemented", handshake.GroupName(g))
 		}
 	}
-	priv, err := generate(groups[0])
+	priv, err := generate(groups[0], nil)
 	if err != nil {
 		return nil, err
 	}

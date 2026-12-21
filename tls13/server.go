@@ -3,7 +3,9 @@ package tls13
 import (
 	"crypto/rand"
 	"fmt"
+	"io"
 
+	"github.com/Vasant18/Envelope/certs"
 	"github.com/Vasant18/Envelope/handshake"
 	"github.com/Vasant18/Envelope/keysched"
 	"github.com/Vasant18/Envelope/record"
@@ -14,9 +16,32 @@ type ServerConfig struct {
 	CipherSuites []uint16 // default: AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305
 	Groups       []uint16 // default: x25519, P-256
 
-	// KeyLog, if set, receives the handshake traffic secrets of each
-	// connection, in the format Wireshark reads.
+	// Identity is the certificate chain and key the server presents. A
+	// full handshake needs it; Negotiate and ServeKeyExchange do not.
+	Identity *certs.Identity
+
+	// ALPN lists the application protocols the server speaks, in order of
+	// preference. A client that offers protocols and none of these is
+	// refused with no_application_protocol; a client that offers none gets
+	// no selection.
+	ALPN []string
+
+	// ExtraExtensions are sent in EncryptedExtensions after the ALPN
+	// selection, unchanged.
+	ExtraExtensions []handshake.Extension
+
+	// PadBlock pads every protected record to a multiple of this many bytes,
+	// as far as the record limit allows; zero is no padding.
+	PadBlock int
+
+	// KeyLog, if set, receives the traffic secrets of each connection, in
+	// the format Wireshark reads.
 	KeyLog *keysched.KeyLog
+
+	// Rand is the source of the server random and of the key exchange
+	// private key; the default is crypto/rand. Tests use a fixed one to
+	// replay a recorded handshake.
+	Rand io.Reader
 }
 
 func (c *ServerConfig) withDefaults() *ServerConfig {
@@ -36,6 +61,8 @@ type Negotiated struct {
 	Hello        *handshake.ServerHello
 	Suite        uint16
 	Group        uint16
+	ALPN         string // the selected application protocol, if any
+	Signature    uint16 // the signature scheme for CertificateVerify; zero without an identity
 	ClientShare  []byte
 	ServerShare  []byte
 	SharedSecret []byte
@@ -105,7 +132,29 @@ func Negotiate(ch *handshake.ClientHello, cfg *ServerConfig) (*Negotiated, error
 		return nil, &record.Error{Alert: record.HandshakeFailure, Reason: "no key exchange group in common"}
 	}
 
-	priv, err := generate(group)
+	alpn, err := selectALPN(cfg.ALPN, ch.ALPN)
+	if err != nil {
+		return nil, err
+	}
+	var sigScheme uint16
+	if cfg.Identity != nil {
+		if !ch.Has(handshake.ExtSignatureAlgorithms) {
+			return nil, &record.Error{Alert: record.MissingExtension, Reason: "signature_algorithms is required to authenticate the server"}
+		}
+		if sigScheme, err = ChooseSignatureScheme(cfg.Identity.Key.Public(), ch.SignatureAlgorithms); err != nil {
+			return nil, &record.Error{Alert: record.HandshakeFailure, Reason: err.Error()}
+		}
+	}
+
+	random := cfg.Rand
+	if random == nil {
+		random = rand.Reader
+	}
+	var serverRandom [32]byte
+	if _, err := io.ReadFull(random, serverRandom[:]); err != nil {
+		return nil, err
+	}
+	priv, err := generate(group, random)
 	if err != nil {
 		return nil, err
 	}
@@ -119,13 +168,11 @@ func Negotiate(ch *handshake.ClientHello, cfg *ServerConfig) (*Negotiated, error
 		SessionID:     append([]byte(nil), ch.SessionID...),
 		CipherSuite:   suite,
 		Extensions: []handshake.Extension{
-			handshake.SelectedVersionExtension(handshake.VersionTLS13),
 			handshake.ServerKeyShareExtension(group, priv.PublicKey().Bytes()),
+			handshake.SelectedVersionExtension(handshake.VersionTLS13),
 		},
 	}
-	if _, err := rand.Read(hello.Random[:]); err != nil {
-		return nil, err
-	}
+	hello.Random = serverRandom
 	// Parsing the encoded message fills in the decoded views, and proves the
 	// encoder and parser agree on what was built.
 	body, err := hello.Marshal()
@@ -140,10 +187,28 @@ func Negotiate(ch *handshake.ClientHello, cfg *ServerConfig) (*Negotiated, error
 		Hello:        parsed,
 		Suite:        suite,
 		Group:        group,
+		ALPN:         alpn,
+		Signature:    sigScheme,
 		ClientShare:  clientShare,
 		ServerShare:  priv.PublicKey().Bytes(),
 		SharedSecret: secret,
 	}, nil
+}
+
+// selectALPN picks the first of the server's protocols the client offered. A
+// client that offered none, or a server that speaks none, selects nothing.
+func selectALPN(server []string, offered [][]byte) (string, error) {
+	if len(server) == 0 || len(offered) == 0 {
+		return "", nil
+	}
+	for _, p := range server {
+		for _, o := range offered {
+			if string(o) == p {
+				return p, nil
+			}
+		}
+	}
+	return "", &record.Error{Alert: record.NoApplicationProtocol, Reason: "the client offers no application protocol this server speaks"}
 }
 
 // pick returns the first of the server's preferences the client also offered.

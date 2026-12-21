@@ -16,15 +16,21 @@ type ServerHandshake struct {
 }
 
 // ServeKeyExchange is the first server flight: it reads the ClientHello from
-// rw, negotiates, writes the ServerHello followed by the compatibility
-// change_cipher_spec that TLS 1.3 servers send, and runs the key schedule to
+// rw, negotiates, writes the ServerHello (followed by the compatibility
+// change_cipher_spec, if the client asked for compatibility mode by sending
+// a session id), and runs the key schedule to
 // the handshake traffic secrets, which it logs if the config has a key log.
 //
 // A fault in what the client sent is answered with a fatal alert before the
 // error is returned; a client that does not speak TLS at all gets none. On
 // an error after the ClientHello was read, the result still holds it.
 func ServeKeyExchange(rw io.ReadWriter, cfg *ServerConfig) (*ServerHandshake, error) {
-	wr := record.NewWriter(rw)
+	return serveKeyExchange(record.NewReader(rw), record.NewWriter(rw), cfg)
+}
+
+// serveKeyExchange is ServeKeyExchange over a reader and writer the caller
+// goes on using for the rest of the handshake.
+func serveKeyExchange(rd *record.Reader, wr *record.Writer, cfg *ServerConfig) (*ServerHandshake, error) {
 	fail := func(err error) (*ServerHandshake, error) {
 		if shouldAlert(err) {
 			wr.Write(record.Alert, record.MarshalAlert(record.LevelFatal, AlertFor(err)))
@@ -32,12 +38,12 @@ func ServeKeyExchange(rw io.ReadWriter, cfg *ServerConfig) (*ServerHandshake, er
 		return nil, err
 	}
 
-	rd := record.NewReader(rw)
 	rd.Limit = record.MaxPlaintext
 	msg, err := record.NewMessageReader(rd).Next()
 	if err != nil {
 		return fail(err)
 	}
+	rd.Limit = record.MaxCiphertext
 	if msg.Type != record.ClientHello {
 		return fail(&record.Error{Alert: record.UnexpectedMessage, Reason: "the first handshake message is " + msg.Type.String() + ", not a ClientHello"})
 	}
@@ -65,8 +71,13 @@ func ServeKeyExchange(rw io.ReadWriter, cfg *ServerConfig) (*ServerHandshake, er
 	if err := record.NewMessageWriter(wr).Write(out); err != nil {
 		return hs, err
 	}
-	if _, err := wr.Write(record.ChangeCipherSpec, []byte{1}); err != nil {
-		return hs, err
+	// A client that sent a session id is in compatibility mode, and a
+	// middlebox that expects the TLS 1.2 shape wants the dummy record; one
+	// that sent none is not and does not.
+	if len(ch.SessionID) > 0 {
+		if _, err := wr.Write(record.ChangeCipherSpec, []byte{1}); err != nil {
+			return hs, err
+		}
 	}
 	return hs, nil
 }

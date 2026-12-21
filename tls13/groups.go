@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/Vasant18/Envelope/handshake"
 	"github.com/Vasant18/Envelope/record"
@@ -66,12 +67,25 @@ func agree(group uint16, priv *ecdh.PrivateKey, peerShare []byte) ([]byte, error
 	return secret, nil
 }
 
-func generate(group uint16) (*ecdh.PrivateKey, error) {
+// generate makes a key pair for the group, reading from r (crypto/rand if r
+// is nil). An X25519 private key is 32 bytes read as they are, so a fixed
+// reader gives a fixed key; the other curves draw a valid scalar.
+func generate(group uint16, r io.Reader) (*ecdh.PrivateKey, error) {
 	curve, ok := curves[group]
 	if !ok {
 		return nil, fmt.Errorf("tls13: group %s is not implemented", handshake.GroupName(group))
 	}
-	return curve.GenerateKey(rand.Reader)
+	if r == nil {
+		r = rand.Reader
+	}
+	if group == handshake.GroupX25519 {
+		var seed [32]byte
+		if _, err := io.ReadFull(r, seed[:]); err != nil {
+			return nil, err
+		}
+		return curve.NewPrivateKey(seed[:])
+	}
+	return curve.GenerateKey(r)
 }
 
 // RetryRequiredError means the client supports a group the server does too
