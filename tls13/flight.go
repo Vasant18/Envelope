@@ -87,6 +87,7 @@ func serveKeyExchange(rd *record.Reader, wr *record.Writer, cfg *ServerConfig) (
 // alert from the client, and a broken connection get none.
 func shouldAlert(err error) bool {
 	var re *record.Error
+	var ce *CertificateError
 	var retry *RetryRequiredError
-	return errors.As(err, &re) || errors.As(err, &retry)
+	return errors.As(err, &re) || errors.As(err, &ce) || errors.As(err, &retry)
 }

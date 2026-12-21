@@ -103,6 +103,10 @@ func AlertFor(err error) record.AlertDescription {
 	if errors.As(err, &re) {
 		return re.Alert
 	}
+	var ce *CertificateError
+	if errors.As(err, &ce) {
+		return ce.Alert
+	}
 	var retry *RetryRequiredError
 	if errors.As(err, &retry) {
 		return record.HandshakeFailure

@@ -2,13 +2,24 @@ package tls13
 
 import (
 	"crypto/rand"
+	"crypto/x509"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/Vasant18/Envelope/certs"
 	"github.com/Vasant18/Envelope/handshake"
 	"github.com/Vasant18/Envelope/keysched"
 	"github.com/Vasant18/Envelope/record"
+)
+
+// ClientAuthMode is whether a server asks for a client certificate.
+type ClientAuthMode int
+
+const (
+	NoClientCert      ClientAuthMode = iota // do not ask
+	RequestClientCert                       // ask; a client may answer with no certificate
+	RequireClientCert                       // ask; a client that sends none is refused
 )
 
 // ServerConfig is what a server will negotiate, in order of preference.
@@ -33,6 +44,15 @@ type ServerConfig struct {
 	// PadBlock pads every protected record to a multiple of this many bytes,
 	// as far as the record limit allows; zero is no padding.
 	PadBlock int
+
+	// ClientAuth says whether the server asks the client for a certificate
+	// (mutual TLS). A server that asks needs ClientRoots to check it against.
+	ClientAuth  ClientAuthMode
+	ClientRoots []*x509.Certificate
+
+	// Now is the clock client certificates are checked against; the default
+	// is time.Now.
+	Now func() time.Time
 
 	// KeyLog, if set, receives the traffic secrets of each connection, in
 	// the format Wireshark reads.

@@ -80,6 +80,10 @@ func alertOf(err error) (record.AlertDescription, bool) {
 	if errors.As(err, &re) {
 		return re.Alert, true
 	}
+	var ce *CertificateError
+	if errors.As(err, &ce) {
+		return ce.Alert, true
+	}
 	return 0, false
 }
 
@@ -272,3 +276,13 @@ func (c *rawClient) alertFromServer() (*record.AlertError, error) {
 func asAlert(err error, target **record.AlertError) bool { return errors.As(err, target) }
 
 func newLog(w io.Writer) *keysched.KeyLog { return keysched.NewKeyLog(w) }
+
+func pipeConns(t *testing.T) (net.Conn, net.Conn) {
+	t.Helper()
+	a, b := net.Pipe()
+	deadline := time.Now().Add(15 * time.Second)
+	a.SetDeadline(deadline)
+	b.SetDeadline(deadline)
+	t.Cleanup(func() { a.Close(); b.Close() })
+	return a, b
+}

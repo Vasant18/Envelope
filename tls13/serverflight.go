@@ -2,6 +2,7 @@ package tls13
 
 import (
 	"crypto/hmac"
+	"crypto/x509"
 	"errors"
 	"fmt"
 
@@ -26,6 +27,9 @@ func (c *Conn) serverHandshake() error {
 	id := cfg.Identity
 	if id == nil || len(id.Chain) == 0 || id.Key == nil {
 		return errors.New("tls13: the server config has no certificate and key")
+	}
+	if cfg.ClientAuth != NoClientCert && len(cfg.ClientRoots) == 0 {
+		return errors.New("tls13: the server asks for client certificates but has no ClientRoots to check them against")
 	}
 	hs, err := serveKeyExchange(c.rd, c.wr, cfg)
 	if err != nil {
@@ -59,6 +63,19 @@ func (c *Conn) serverHandshake() error {
 		return fail(err)
 	}
 	tx.Add(ee.Raw)
+	flight := []record.Message{ee}
+
+	// Mutual TLS: ask for the client's certificate right after
+	// EncryptedExtensions, with the signature schemes this side can check.
+	askForCertificate := cfg.ClientAuth != NoClientCert
+	if askForCertificate {
+		req, err := (&handshake.CertificateRequest{Extensions: []handshake.Extension{handshake.SignatureAlgorithmsExtension(signatureAlgorithms...)}}).Message()
+		if err != nil {
+			return fail(err)
+		}
+		tx.Add(req.Raw)
+		flight = append(flight, req)
+	}
 
 	entries := make([]handshake.CertificateEntry, len(id.Chain))
 	for i, der := range id.Chain {
@@ -87,7 +104,8 @@ func (c *Conn) serverHandshake() error {
 	fin := handshake.FinishedMessage(keysched.FinishedVerifyData(keys.Suite, finishedKey, tx.Sum()))
 	tx.Add(fin.Raw)
 
-	if err := record.NewMessageWriter(c.wr).Write(ee, cert, cv, fin); err != nil {
+	flight = append(flight, cert, cv, fin)
+	if err := record.NewMessageWriter(c.wr).Write(flight...); err != nil {
 		return err
 	}
 
@@ -119,19 +137,64 @@ func (c *Conn) serverHandshake() error {
 	if err != nil {
 		return fail(err)
 	}
-	want := keysched.FinishedVerifyData(keys.Suite, clientFinishedKey, tx.Sum())
 	c.wr.Protect(serverAppProt)
 
-	// The client's Finished arrives under the client's handshake keys; the
+	// The client's last flight arrives under the client's handshake keys; the
 	// dummy change_cipher_spec a client in compatibility mode sends before it
 	// is skipped.
 	in := record.NewProtectedReader(c.rd, clientHS)
 	in.AllowCompatCCS = true
 	msgs := record.NewMessageReader(in)
-	msg, err := msgs.Next()
-	if err != nil {
-		return fail(err)
+	next := func() (record.Message, error) {
+		m, err := msgs.Next()
+		if err != nil {
+			return m, fail(err)
+		}
+		return m, nil
 	}
+	msg, err := next()
+	if err != nil {
+		return err
+	}
+
+	var peer, verified []*x509.Certificate
+	if askForCertificate {
+		if msg.Type != record.Certificate {
+			return fail(&record.Error{Alert: record.UnexpectedMessage, Reason: fmt.Sprintf("%s where the client's Certificate was due", msg.Type)})
+		}
+		cm, err := handshake.ParseCertificate(msg.Body)
+		if err != nil {
+			return fail(err)
+		}
+		if len(cm.Context) != 0 {
+			return fail(&record.Error{Alert: record.IllegalParameter, Reason: "the certificate_request_context is not the empty one that was sent"})
+		}
+		tx.Add(msg.Raw)
+		if len(cm.Chain) == 0 {
+			if cfg.ClientAuth == RequireClientCert {
+				return fail(&record.Error{Alert: record.CertificateRequired, Reason: "the client sent no certificate"})
+			}
+		} else {
+			if peer, verified, err = checkPeerChain(cm, cfg.ClientRoots, cfg.Now, x509.ExtKeyUsageClientAuth, "", false); err != nil {
+				return fail(err)
+			}
+			if msg, err = next(); err != nil {
+				return err
+			}
+			if msg.Type != record.CertificateVerify {
+				return fail(&record.Error{Alert: record.UnexpectedMessage, Reason: fmt.Sprintf("%s where the client's CertificateVerify was due", msg.Type)})
+			}
+			if err := checkCertificateVerify(msg, peer[0], false, tx.Sum()); err != nil {
+				return fail(err)
+			}
+			tx.Add(msg.Raw)
+		}
+		if msg, err = next(); err != nil {
+			return err
+		}
+	}
+
+	want := keysched.FinishedVerifyData(keys.Suite, clientFinishedKey, tx.Sum())
 	if msg.Type != record.Finished {
 		return fail(&record.Error{Alert: record.UnexpectedMessage, Reason: fmt.Sprintf("%s where the client's Finished was due", msg.Type)})
 	}
@@ -148,13 +211,15 @@ func (c *Conn) serverHandshake() error {
 
 	c.prd = record.NewProtectedReader(c.rd, clientAppProt)
 	c.state.Store(&ConnectionState{
-		Version:         handshake.VersionTLS13,
-		CipherSuite:     neg.Suite,
-		Group:           neg.Group,
-		SignatureScheme: neg.Signature,
-		ServerName:      hs.ClientHello.ServerName,
-		ALPN:            neg.ALPN,
-		ClientRandom:    hs.ClientHello.Random,
+		Version:          handshake.VersionTLS13,
+		CipherSuite:      neg.Suite,
+		Group:            neg.Group,
+		SignatureScheme:  neg.Signature,
+		ServerName:       hs.ClientHello.ServerName,
+		ALPN:             neg.ALPN,
+		ClientRandom:     hs.ClientHello.Random,
+		PeerCertificates: peer,
+		VerifiedChain:    verified,
 	})
 	return nil
 }

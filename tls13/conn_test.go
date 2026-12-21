@@ -380,3 +380,41 @@ func TestServerKeyLogHoldsAllFourSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestCloseWriteSaysDoneOnceAndLeavesReadingOpen(t *testing.T) {
+	c, srv := established(t, nil)
+	go func() {
+		srv.Write([]byte("last"))
+		srv.CloseWrite()
+		srv.CloseWrite() // saying it twice is harmless and silent
+		srv.Close()      // so is closing afterwards
+	}()
+	rec, err := c.nextRecord()
+	if err != nil || string(rec.Fragment) != "last" {
+		t.Fatalf("%v %q", err, rec.Fragment)
+	}
+	a, err := c.alertFromServer()
+	if err != nil || a.Description != record.CloseNotify {
+		t.Fatalf("%+v %v", a, err)
+	}
+	// No second close_notify follows.
+	if _, err := c.nextRecord(); err == nil {
+		t.Error("a record after close_notify")
+	}
+	if _, err := srv.Write([]byte("more")); err == nil {
+		t.Error("a write after CloseWrite succeeded")
+	}
+}
+
+func TestCloseWriteLeavesTheReadSideOpen(t *testing.T) {
+	c, srv := established(t, nil)
+	go srv.CloseWrite()
+	if a, err := c.alertFromServer(); err != nil || a.Description != record.CloseNotify {
+		t.Fatalf("%+v %v", a, err)
+	}
+	go c.writer(c.clientApp).Write(record.ApplicationData, []byte("still heard"))
+	buf := make([]byte, 11)
+	if _, err := io.ReadFull(srv, buf); err != nil || string(buf) != "still heard" {
+		t.Fatalf("%q %v", buf, err)
+	}
+}

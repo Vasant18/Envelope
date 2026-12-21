@@ -1,6 +1,7 @@
 package tls13
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -18,18 +19,25 @@ type ConnectionState struct {
 	CipherSuite     uint16
 	Group           uint16
 	SignatureScheme uint16
-	ServerName      string // from the client's server_name extension
+	ServerName      string // a server: from the client's server_name; a client: what it asked for
 	ALPN            string // the selected application protocol, "" if none
 	ClientRandom    [32]byte
+
+	// PeerCertificates is the chain the other side sent, leaf first, and
+	// VerifiedChain the path from the leaf to a trusted certificate; both are
+	// empty if the peer sent none (a client that was not asked, or declined)
+	// or the chain was not verified.
+	PeerCertificates []*x509.Certificate
+	VerifiedChain    []*x509.Certificate
 }
 
-// Conn is the server side of a TLS 1.3 connection. It is a net.Conn: the
-// handshake runs on the first Read or Write (or on Handshake), and after it
-// Read and Write carry application data. One goroutine may Read while
-// another Writes.
+// Conn is one end of a TLS 1.3 connection. It is a net.Conn: the handshake
+// runs on the first Read or Write (or on Handshake), and after it Read and
+// Write carry application data. One goroutine may Read while another Writes.
 type Conn struct {
 	conn net.Conn
 	cfg  *ServerConfig
+	ccfg *ClientConfig // set on the client side
 
 	hsOnce sync.Once
 	hsErr  error
@@ -42,6 +50,7 @@ type Conn struct {
 	readMu  sync.Mutex
 	prd     *record.ProtectedReader
 	pending []byte // application data received and not yet read
+	partial []byte // the start of a handshake message after the handshake
 	readErr error  // sticky
 
 	writeMu  sync.Mutex
@@ -60,10 +69,25 @@ func Server(conn net.Conn, cfg *ServerConfig) *Conn {
 	return c
 }
 
+// ClientConn wraps a connection for the client side. The handshake runs on
+// first use.
+func ClientConn(conn net.Conn, cfg *ClientConfig) *Conn {
+	c := &Conn{conn: conn, ccfg: cfg}
+	c.rd = record.NewReader(conn)
+	c.wr = record.NewWriter(conn)
+	return c
+}
+
 // Handshake runs the handshake if it has not run, and returns its result.
 // Every later call returns the same result.
 func (c *Conn) Handshake() error {
-	c.hsOnce.Do(func() { c.hsErr = c.serverHandshake() })
+	c.hsOnce.Do(func() {
+		if c.ccfg != nil {
+			c.hsErr = c.clientHandshake()
+		} else {
+			c.hsErr = c.serverHandshake()
+		}
+	})
 	return c.hsErr
 }
 
@@ -123,6 +147,11 @@ func (c *Conn) readRecord() error {
 			return io.EOF
 		}
 		return a
+	case record.Handshake:
+		if err := c.postHandshake(rec.Fragment); err != nil {
+			return c.readFailure(err)
+		}
+		return nil
 	default:
 		return c.readFailure(&record.Error{Alert: record.UnexpectedMessage, Reason: fmt.Sprintf("%s record after the handshake, which this server does not handle", rec.Type)})
 	}
@@ -163,8 +192,27 @@ func (c *Conn) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// Close sends close_notify, so the peer knows the data is complete, and
-// closes the connection. It does not wait for the peer's close_notify.
+// CloseWrite sends close_notify, so the peer knows the data is complete, and
+// leaves the connection open for reading what the peer still has to say.
+// Writes after it fail.
+func (c *Conn) CloseWrite() error {
+	if err := c.Handshake(); err != nil {
+		return err
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.writeErr != nil {
+		return c.writeErr
+	}
+	c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_, err := c.wr.Write(record.Alert, record.MarshalAlert(record.LevelWarning, record.CloseNotify))
+	c.conn.SetWriteDeadline(time.Time{})
+	c.writeErr = net.ErrClosed
+	return err
+}
+
+// Close sends close_notify if CloseWrite has not, and closes the connection.
+// It does not wait for the peer's close_notify.
 func (c *Conn) Close() error {
 	if !c.closed.CompareAndSwap(false, true) {
 		return nil
@@ -205,4 +253,29 @@ func (l *listener) Accept() (net.Conn, error) {
 		return nil, err
 	}
 	return Server(c, l.cfg), nil
+}
+
+// postHandshake takes handshake messages that arrive after the handshake. A
+// client receives the tickets a server sends; this code does not use them yet,
+// so they are read and dropped. Anything else, and anything at all on the
+// server side, is out of place.
+func (c *Conn) postHandshake(fragment []byte) error {
+	if len(fragment) == 0 {
+		return &record.Error{Alert: record.UnexpectedMessage, Reason: "an empty handshake record"}
+	}
+	c.partial = append(c.partial, fragment...)
+	msgs, rest := record.SplitMessages(c.partial)
+	if len(rest) >= record.MessageHeaderLen {
+		if n := int(rest[1])<<16 | int(rest[2])<<8 | int(rest[3]); n > record.DefaultMaxMessage {
+			return &record.Error{Alert: record.IllegalParameter, Reason: fmt.Sprintf("a handshake message of %d bytes", n)}
+		}
+	}
+	c.partial = append([]byte(nil), rest...)
+	for _, m := range msgs {
+		if c.ccfg != nil && m.Type == record.NewSessionTicket {
+			continue
+		}
+		return &record.Error{Alert: record.UnexpectedMessage, Reason: fmt.Sprintf("%s after the handshake, which this code does not handle", m.Type)}
+	}
+	return nil
 }

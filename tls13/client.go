@@ -3,8 +3,12 @@ package tls13
 import (
 	"crypto/ecdh"
 	"crypto/rand"
+	"crypto/x509"
 	"fmt"
+	"net"
+	"time"
 
+	"github.com/Vasant18/Envelope/certs"
 	"github.com/Vasant18/Envelope/handshake"
 	"github.com/Vasant18/Envelope/keysched"
 	"github.com/Vasant18/Envelope/record"
@@ -17,9 +21,29 @@ type ClientConfig struct {
 	CipherSuites []uint16 // default: AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305
 	Groups       []uint16 // default: x25519; a key share is sent for the first
 
-	// KeyLog, if set, receives the handshake traffic secrets, in the format
-	// Wireshark reads.
+	// KeyLog, if set, receives the traffic secrets, in the format Wireshark
+	// reads.
 	KeyLog *keysched.KeyLog
+
+	// Roots are the certificates the client trusts. A handshake needs them
+	// unless InsecureSkipVerify is set.
+	Roots []*x509.Certificate
+
+	// InsecureSkipVerify skips the chain and name checks. The signature and
+	// the Finished are still checked, so the server still proves it holds the
+	// key of the certificate it sent, but nothing says whose that is.
+	InsecureSkipVerify bool
+
+	// Identity is the certificate and key sent if the server asks for one.
+	Identity *certs.Identity
+
+	// Now is the clock the certificates are checked against; the default is
+	// time.Now.
+	Now func() time.Time
+
+	// preset is a client already built, with the hello it will send; tests
+	// use it to replay a recorded handshake.
+	preset *Client
 }
 
 // Client is a client part-way through the first flight: it holds the
@@ -70,7 +94,8 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if _, err := rand.Read(ch.SessionID); err != nil {
 		return nil, err
 	}
-	if cfg.ServerName != "" {
+	// An address is not a host name: server_name carries names only.
+	if cfg.ServerName != "" && net.ParseIP(cfg.ServerName) == nil {
 		ch.Extensions = append(ch.Extensions, handshake.ServerNameExtension(cfg.ServerName))
 	}
 	ch.Extensions = append(ch.Extensions,

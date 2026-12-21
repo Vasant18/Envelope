@@ -129,6 +129,10 @@ func (id *Identity) Leaf() (*x509.Certificate, error) {
 // IssueServer signs a server certificate for DNS names and IP addresses,
 // valid from an hour before now for the given time.
 func (ca *CA) IssueServer(names []string, kind KeyKind, now time.Time, valid time.Duration) (*Identity, error) {
+	return ca.issue(names, kind, now, valid, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
+}
+
+func (ca *CA) issue(names []string, kind KeyKind, now time.Time, valid time.Duration, usages []x509.ExtKeyUsage) (*Identity, error) {
 	if len(names) == 0 {
 		return nil, errors.New("certs: a server certificate needs at least one name")
 	}
@@ -146,7 +150,7 @@ func (ca *CA) IssueServer(names []string, kind KeyKind, now time.Time, valid tim
 		NotBefore:    now.Add(-time.Hour),
 		NotAfter:     now.Add(valid),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		ExtKeyUsage:  usages,
 	}
 	for _, n := range names {
 		if ip := net.ParseIP(n); ip != nil {
@@ -311,4 +315,10 @@ func nextCertificate(data []byte) (der, rest []byte, ok bool) {
 			return block.Bytes, data, true
 		}
 	}
+}
+
+// IssueClient signs a certificate for a client to present: like a server
+// certificate, but for the given extended key usages.
+func (ca *CA) IssueClient(names []string, kind KeyKind, now time.Time, valid time.Duration, usages ...x509.ExtKeyUsage) (*Identity, error) {
+	return ca.issue(names, kind, now, valid, usages)
 }
