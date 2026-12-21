@@ -18,6 +18,7 @@ ports.
 | `go test ./...` | random loopback ports | for each test only |
 | `scripts/tap.sh` | `127.0.0.1:17701` (the tap), `127.0.0.1:17702` (an `openssl s_server`) | until the script ends |
 | `envelope tap` by hand | `127.0.0.1:17701` unless `-listen` says otherwise | until stopped |
+| `envelope sniff -listen` by hand | whatever `-listen` says; the notes use `127.0.0.1:17703` | until stopped |
 
 Before a script, check its ports are free:
 
@@ -43,4 +44,5 @@ openssl s_client -connect 127.0.0.1:17701 -servername example.com
 go test ./...
 go test -race ./...
 go test ./record -run '^$' -fuzz FuzzReader -fuzztime 30s
+go test ./handshake -run '^$' -fuzz FuzzParseClientHello -fuzztime 30s
 ```

@@ -133,35 +133,47 @@ func runRecords(args []string) error {
 	if fs.NArg() != 1 {
 		return errors.New("usage: envelope records [-hex] <file|->")
 	}
-	var in io.Reader = os.Stdin
-	if name := fs.Arg(0); name != "-" {
-		f, err := os.Open(name)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		in = f
+	in, closeIn, err := openInput(fs.Arg(0), *asHex)
+	if err != nil {
+		return err
 	}
-	if *asHex {
-		raw, err := io.ReadAll(in)
-		if err != nil {
-			return err
-		}
-		clean := strings.Map(func(r rune) rune {
-			if r == ' ' || r == '\n' || r == '\r' || r == '\t' || r == ':' {
-				return -1
-			}
-			return r
-		}, string(raw))
-		clean = strings.TrimPrefix(clean, "0x")
-		b, err := hex.DecodeString(clean)
-		if err != nil {
-			return fmt.Errorf("records: bad hex: %w", err)
-		}
-		in = strings.NewReader(string(b))
-	}
+	defer closeIn()
 	p := &printer{w: os.Stdout}
 	st := p.stream(in, "")
 	fmt.Println(st)
 	return nil
+}
+
+// openInput opens a file, or standard input for "-". With asHex the content
+// is hex text, with spaces, colons and a leading 0x allowed.
+func openInput(name string, asHex bool) (io.Reader, func(), error) {
+	var in io.Reader = os.Stdin
+	closeIn := func() {}
+	if name != "-" {
+		f, err := os.Open(name)
+		if err != nil {
+			return nil, nil, err
+		}
+		in, closeIn = f, func() { f.Close() }
+	}
+	if !asHex {
+		return in, closeIn, nil
+	}
+	raw, err := io.ReadAll(in)
+	closeIn()
+	if err != nil {
+		return nil, nil, err
+	}
+	clean := strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\n' || r == '\r' || r == '\t' || r == ':' {
+			return -1
+		}
+		return r
+	}, string(raw))
+	clean = strings.TrimPrefix(clean, "0x")
+	b, err := hex.DecodeString(clean)
+	if err != nil {
+		return nil, nil, fmt.Errorf("bad hex: %w", err)
+	}
+	return strings.NewReader(string(b)), func() {}, nil
 }
