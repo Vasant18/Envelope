@@ -384,3 +384,133 @@ func parseDistinguishedNames(data []byte) ([][]byte, error) {
 	}
 	return out, nil
 }
+
+// NewSessionTicket is a ticket a server gives a client after the handshake,
+// for the client to present in a later handshake to resume it (RFC 8446,
+// section 4.6.1).
+type NewSessionTicket struct {
+	Lifetime uint32 // seconds the ticket may be used, at most 7 days
+	AgeAdd   uint32 // added to the age the client reports, to hide it from an observer
+	Nonce    []byte // makes the PSK of this ticket differ from the others'
+	Ticket   []byte // opaque to the client
+	// Extensions: the only one defined here is early_data, whose value is the
+	// most 0-RTT data the server accepts under this ticket.
+	Extensions []Extension
+
+	MaxEarlyData uint32 // early_data, if present
+}
+
+func (t *NewSessionTicket) Marshal() ([]byte, error) {
+	if len(t.Nonce) > 255 {
+		return nil, fmt.Errorf("handshake: ticket nonce of %d bytes, at most 255", len(t.Nonce))
+	}
+	if len(t.Ticket) == 0 || len(t.Ticket) > 0xffff {
+		return nil, fmt.Errorf("handshake: ticket of %d bytes", len(t.Ticket))
+	}
+	w := &builder{}
+	w.u32(t.Lifetime)
+	w.u32(t.AgeAdd)
+	w.vec8(func() { w.raw(t.Nonce) })
+	w.vec16(func() { w.raw(t.Ticket) })
+	w.vec16(func() {
+		for _, e := range t.Extensions {
+			if e.err != nil {
+				w.fail("%s: %v", ExtensionName(e.Type), e.err)
+			}
+			w.u16(e.Type)
+			w.vec16(func() { w.raw(e.Data) })
+		}
+	})
+	return w.b, w.err
+}
+
+func (t *NewSessionTicket) Message() (record.Message, error) {
+	body, err := t.Marshal()
+	return message(record.NewSessionTicket, body, err)
+}
+
+func ParseNewSessionTicket(body []byte) (*NewSessionTicket, error) {
+	r := &reader{b: append([]byte(nil), body...)}
+	t := &NewSessionTicket{}
+	var ok bool
+	if t.Lifetime, ok = r.u32(); !ok {
+		return nil, decodeError("NewSessionTicket ends before the lifetime")
+	}
+	if t.AgeAdd, ok = r.u32(); !ok {
+		return nil, decodeError("NewSessionTicket ends before ticket_age_add")
+	}
+	if t.Nonce, ok = r.vec8(); !ok {
+		return nil, decodeError("NewSessionTicket ends inside the nonce")
+	}
+	if t.Ticket, ok = r.vec16(); !ok || len(t.Ticket) == 0 {
+		return nil, decodeError("NewSessionTicket has no ticket, or ends inside it")
+	}
+	block, ok := r.vec16()
+	if !ok {
+		return nil, decodeError("NewSessionTicket ends inside the extensions")
+	}
+	if r.len() != 0 {
+		return nil, decodeError("%d bytes after the extensions", r.len())
+	}
+	seen := map[uint16]bool{}
+	er := &reader{b: block}
+	for er.len() > 0 {
+		typ, ok := er.u16()
+		if !ok {
+			return nil, decodeError("extension list ends inside an extension type")
+		}
+		data, ok := er.vec16()
+		if !ok {
+			return nil, decodeError("%s: extension ends before its data does", ExtensionName(typ))
+		}
+		if seen[typ] {
+			return nil, illegalParameter("%s sent twice", ExtensionName(typ))
+		}
+		seen[typ] = true
+		t.Extensions = append(t.Extensions, Extension{Type: typ, Data: data})
+		if typ == ExtEarlyData {
+			if len(data) != 4 {
+				return nil, decodeError("early_data of %d bytes, want 4", len(data))
+			}
+			t.MaxEarlyData = uint32(data[0])<<24 | uint32(data[1])<<16 | uint32(data[2])<<8 | uint32(data[3])
+		}
+	}
+	return t, nil
+}
+
+// PreSharedKeyExtension is a client's offer of pre-shared keys: identities
+// (tickets) and, for each, a binder. The extension ends the ClientHello and the
+// binders are computed over the hello without them, so a client builds it first
+// with zeros of the right length, computes the binders, and writes them over.
+func PreSharedKeyExtension(identities []PSKIdentity, binders [][]byte) Extension {
+	return ext(ExtPreSharedKey, func(w *builder) {
+		w.vec16(func() {
+			for _, id := range identities {
+				w.vec16(func() { w.raw(id.Identity) })
+				w.u32(id.ObfuscatedAge)
+			}
+		})
+		w.vec16(func() {
+			for _, b := range binders {
+				w.vec8(func() { w.raw(b) })
+			}
+		})
+	})
+}
+
+// BindersLength is the number of bytes the binder list takes at the end of a
+// ClientHello: its 2-byte length and each binder with its 1-byte length.
+func BindersLength(binders [][]byte) int {
+	n := 2
+	for _, b := range binders {
+		n += 1 + len(b)
+	}
+	return n
+}
+
+// TruncateAtBinders returns a ClientHello message without its binder list,
+// which is what each binder is computed over. The message's own length field
+// is left as it was.
+func TruncateAtBinders(raw []byte, binders [][]byte) []byte {
+	return raw[:len(raw)-BindersLength(binders)]
+}

@@ -301,3 +301,102 @@ func FuzzParseCertificateRequest(f *testing.F) {
 		}
 	})
 }
+
+func TestNewSessionTicketOfRFC8448(t *testing.T) {
+	tr := trace(t)
+	nst, err := ParseNewSessionTicket(body(tr.NewSessionTicket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nst.Lifetime != 30 || nst.AgeAdd != 0xfad6aac5 || !bytes.Equal(nst.Nonce, []byte{0, 0}) || len(nst.Ticket) != 178 || nst.MaxEarlyData != 1024 {
+		t.Errorf("%+v", nst)
+	}
+	if m, err := nst.Message(); err != nil || !bytes.Equal(m.Raw, tr.NewSessionTicket) {
+		t.Errorf("did not round trip: %v", err)
+	}
+}
+
+func TestNewSessionTicketRejectsBadInput(t *testing.T) {
+	good, err := (&NewSessionTicket{Lifetime: 60, AgeAdd: 7, Nonce: []byte{1, 2}, Ticket: []byte("ticket"), Extensions: []Extension{{Type: ExtEarlyData, Data: []byte{0, 0, 1, 0}}}}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := 0; n < len(good); n++ {
+		if _, err := ParseNewSessionTicket(good[:n]); !isAlert(err, record.DecodeError) {
+			t.Errorf("truncated to %d bytes: %v", n, err)
+		}
+	}
+	if _, err := ParseNewSessionTicket(append(append([]byte(nil), good...), 0)); !isAlert(err, record.DecodeError) {
+		t.Error("trailing byte accepted")
+	}
+	if _, err := ParseNewSessionTicket([]byte{0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0}); !isAlert(err, record.DecodeError) {
+		t.Errorf("an empty ticket: %v", err)
+	}
+	dup, _ := (&NewSessionTicket{Ticket: []byte("t"), Extensions: []Extension{EmptyExtension(ExtStatusRequest), EmptyExtension(ExtStatusRequest)}}).Marshal()
+	if _, err := ParseNewSessionTicket(dup); !isAlert(err, record.IllegalParameter) {
+		t.Errorf("a duplicate extension: %v", err)
+	}
+	bad, _ := (&NewSessionTicket{Ticket: []byte("t"), Extensions: []Extension{{Type: ExtEarlyData, Data: []byte{1}}}}).Marshal()
+	if _, err := ParseNewSessionTicket(bad); !isAlert(err, record.DecodeError) {
+		t.Errorf("a short early_data: %v", err)
+	}
+	if _, err := (&NewSessionTicket{Ticket: nil}).Marshal(); err == nil {
+		t.Error("an empty ticket was encoded")
+	}
+	if _, err := (&NewSessionTicket{Ticket: []byte("t"), Nonce: make([]byte, 256)}).Marshal(); err == nil {
+		t.Error("a 256-byte nonce was encoded")
+	}
+}
+
+func FuzzParseNewSessionTicket(f *testing.F) {
+	tr, _ := rfc8448.Load()
+	f.Add([]byte(tr.NewSessionTicket[4:]))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if nst, err := ParseNewSessionTicket(b); err == nil {
+			if again, err := nst.Marshal(); err != nil || !bytes.Equal(again, b) {
+				t.Fatalf("did not round trip: %v", err)
+			}
+		}
+	})
+}
+
+// The resumed ClientHello of RFC 8448: the identity is the first handshake's
+// ticket, the binder is what the key schedule computes, and cutting the binder
+// list off gives the prefix the binder covers.
+func TestResumedClientHelloOfRFC8448(t *testing.T) {
+	first := trace(t)
+	second, err := rfc8448.LoadResumed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := ParseClientHello(body(second.ClientHello))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ch.PSKIdentities) != 1 || len(ch.PSKBinders) != 1 || len(ch.PSKBinders[0]) != 32 || len(ch.PSKModes) != 1 || ch.PSKModes[0] != 1 {
+		t.Fatalf("identities %d, binders %d, modes %v", len(ch.PSKIdentities), len(ch.PSKBinders), ch.PSKModes)
+	}
+	nst, _ := ParseNewSessionTicket(body(first.NewSessionTicket))
+	if !bytes.Equal(ch.PSKIdentities[0].Identity, nst.Ticket) {
+		t.Error("the identity is not the ticket of the first handshake")
+	}
+	// The age the client reports is the age plus the ticket's age_add.
+	if ch.PSKIdentities[0].ObfuscatedAge-nst.AgeAdd != 6 {
+		t.Errorf("the reported age is %d ms", ch.PSKIdentities[0].ObfuscatedAge-nst.AgeAdd)
+	}
+	if got := TruncateAtBinders(second.ClientHello, ch.PSKBinders); !bytes.Equal(got, second.ClientHelloPrefix) {
+		t.Errorf("the truncated hello is %d bytes, want %d", len(got), len(second.ClientHelloPrefix))
+	}
+	if again, err := ch.Marshal(); err != nil || !bytes.Equal(again, body(second.ClientHello)) {
+		t.Errorf("the hello did not round trip: %v", err)
+	}
+	// Built the other way: an extension with the same identities and binders is
+	// the extension in the hello.
+	e := PreSharedKeyExtension(ch.PSKIdentities, ch.PSKBinders)
+	if d, ok := ch.Extension(ExtPreSharedKey); !ok || !bytes.Equal(d, e.Data) {
+		t.Error("PreSharedKeyExtension does not build what the hello carries")
+	}
+	if BindersLength(ch.PSKBinders) != 2+1+32 {
+		t.Errorf("binder list length %d", BindersLength(ch.PSKBinders))
+	}
+}
