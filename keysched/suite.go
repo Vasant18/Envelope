@@ -54,5 +54,16 @@ func (t *Transcript) Add(message []byte) { t.h.Write(message) }
 // Sum is the hash of everything added so far. It does not end the transcript.
 func (t *Transcript) Sum() []byte { return t.h.Sum(nil) }
 
+// ReplaceWithMessageHash is what a HelloRetryRequest does to the transcript
+// (RFC 8446, section 4.4.1): the first ClientHello, added so far, is replaced
+// by a synthetic message_hash message that holds its hash, and the transcript
+// goes on from there with the HelloRetryRequest and the second ClientHello.
+func (t *Transcript) ReplaceWithMessageHash() {
+	sum := t.h.Sum(nil)
+	t.h.Reset()
+	t.h.Write([]byte{254, 0, 0, byte(len(sum))})
+	t.h.Write(sum)
+}
+
 // EmptyHash is the hash of no messages, which "derived" secrets use.
 func EmptyHash(s Suite) []byte { return s.Hash().Sum(nil) }
