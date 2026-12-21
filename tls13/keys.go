@@ -3,7 +3,9 @@ package tls13
 import (
 	"fmt"
 
+	"github.com/Vasant18/Envelope/aead"
 	"github.com/Vasant18/Envelope/keysched"
+	"github.com/Vasant18/Envelope/record"
 )
 
 // HandshakeKeys is the state of the key schedule once the ServerHello has
@@ -58,4 +60,31 @@ func logHandshakeKeys(log *keysched.KeyLog, clientRandom []byte, k *HandshakeKey
 		return err
 	}
 	return log.Log(keysched.LabelServerHandshake, clientRandom, k.ServerSecret)
+}
+
+// ProtectorFor builds the record protector for a traffic secret: the key and IV
+// from the schedule, the cipher of the suite, and the suite's limit on records
+// per key.
+func ProtectorFor(suite keysched.Suite, trafficSecret []byte) (*record.Protector, error) {
+	key, iv, err := keysched.TrafficKeys(suite, trafficSecret)
+	if err != nil {
+		return nil, err
+	}
+	a, err := aead.New(suite.ID, key)
+	if err != nil {
+		return nil, err
+	}
+	return record.NewProtector(a, iv, aead.RecordLimit(suite.ID))
+}
+
+// Protectors returns the protectors for the two handshake traffic secrets:
+// what the client sends, and what the server sends.
+func (k *HandshakeKeys) Protectors() (client, server *record.Protector, err error) {
+	if client, err = ProtectorFor(k.Suite, k.ClientSecret); err != nil {
+		return nil, nil, err
+	}
+	if server, err = ProtectorFor(k.Suite, k.ServerSecret); err != nil {
+		return nil, nil, err
+	}
+	return client, server, nil
 }

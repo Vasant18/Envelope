@@ -971,3 +971,29 @@ func TestAChangedHelloChangesEverySecret(t *testing.T) {
 		t.Error("the shared secret changed nothing")
 	}
 }
+
+// A protector made from a traffic secret carries its suite's limit on records
+// per key, so that a sender is told to update the key before it is unsafe.
+func TestProtectorForCarriesTheSuiteLimit(t *testing.T) {
+	secret := bytes.Repeat([]byte{4}, 48)
+	for _, c := range []struct {
+		suite keysched.Suite
+		limit uint64
+	}{
+		{keysched.AES128GCMSHA256, 23726566},
+		{keysched.AES256GCMSHA384, 23726566},
+		{keysched.CHACHA20POLY1305SHA256, ^uint64(0)},
+	} {
+		p, err := ProtectorFor(c.suite, secret[:c.suite.HashLen()])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Limit() != c.limit {
+			t.Errorf("%s: limit %d, want %d", c.suite.Name, p.Limit(), c.limit)
+		}
+	}
+	client, server, err := (&HandshakeKeys{Suite: keysched.AES128GCMSHA256, ClientSecret: secret[:32], ServerSecret: secret[16:48]}).Protectors()
+	if err != nil || client == nil || server == nil || client.Limit() == 0 {
+		t.Fatalf("Protectors: %v", err)
+	}
+}
