@@ -1,0 +1,9 @@
+# The handshake of RFC 8448 is published test data: its private keys, secrets
+# and traffic keys are public, so the generic key rule matching their field
+# names is a false positive.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "RFC 8448 test vectors"
+paths = ['''internal/rfc8448/simple-1rtt\.json''']
