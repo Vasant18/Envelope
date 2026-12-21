@@ -182,6 +182,9 @@ func keyxConn(c net.Conn, id int, out *bytes.Buffer, cfg *tls13.ServerConfig, ti
 		}
 		return
 	}
+	if hs.Retried {
+		fmt.Fprintf(out, "  sent a HelloRetryRequest for %s, and the client sent its ClientHello again\n", handshake.GroupName(neg.Group))
+	}
 	fmt.Fprintf(out, "  server chose     %s, %s\n", handshake.GroupName(neg.Group), handshake.CipherSuiteName(neg.Suite))
 	fmt.Fprintf(out, "  A (client share) %s\n", hex.EncodeToString(neg.ClientShare))
 	fmt.Fprintf(out, "  B (server share) %s\n", hex.EncodeToString(neg.ServerShare))

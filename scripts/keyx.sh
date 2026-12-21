@@ -97,8 +97,8 @@ check  "hybrid only: OpenSSL saw the alert"             "$work/k4.out" 'alert ha
 absent "hybrid only: no keys derived"                   "$work/k4" 'HANDSHAKE_TRAFFIC_SECRET'
 check  "TLS 1.2 client: protocol_version"               "$work/both.out" 'sent a fatal protocol_version alert'
 check  "TLS 1.2 client: OpenSSL saw the alert"          "$work/k5.out" 'alert protocol version'
-check  "no share for the group the server wants"        "$work/x25519.out" 'needs a HelloRetryRequest'
-check  "...and OpenSSL saw handshake_failure"           "$work/k6.out" 'alert handshake failure'
+check  "no share for the group the server wants: a HelloRetryRequest" "$work/x25519.out" 'sent a HelloRetryRequest for x25519'
+check  "...and OpenSSL answered it, deriving keys"      "$work/k6" '^SERVER_HANDSHAKE_TRAFFIC_SECRET '
 for suite in TLS_AES_128_GCM_SHA256 TLS_AES_256_GCM_SHA384 TLS_CHACHA20_POLY1305_SHA256; do
   line=$(grep '^SERVER_HANDSHAKE_TRAFFIC_SECRET ' "$work/ks-$suite" || true)
   if [ -n "$line" ] && grep -qxF "$line" "$work/ours.log"; then
