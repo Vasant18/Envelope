@@ -122,7 +122,7 @@ const DefaultMaxMessage = 64 << 10
 // keeps a buffer; the buffer never grows past MaxMessage plus one record,
 // because a message's length is checked as soon as its header arrives.
 type MessageReader struct {
-	rd  *Reader
+	rd  RecordReader
 	buf []byte
 
 	// MaxMessage is the largest message body accepted.
@@ -135,7 +135,7 @@ type MessageReader struct {
 	AllowCompatCCS bool
 }
 
-func NewMessageReader(rd *Reader) *MessageReader {
+func NewMessageReader(rd RecordReader) *MessageReader {
 	return &MessageReader{rd: rd, MaxMessage: DefaultMaxMessage}
 }
 

@@ -1,7 +1,8 @@
 // Package record is the TLS record layer: the 5-byte frame every TLS byte
 // travels in. It cuts a byte stream into records, checks each header before
-// reading the body, and fragments outgoing data. Encryption (record
-// protection) is layered on top of it later; this package only frames.
+// reading the body, and fragments outgoing data. Under a traffic key it also
+// protects records: sealing each into an encrypted application_data record
+// that hides its real type and length, and opening the ones it receives.
 package record
 
 import (
@@ -175,7 +176,20 @@ type Writer struct {
 	// MaxFragment is the largest fragment written; longer data is split
 	// into several records. The default is MaxPlaintext.
 	MaxFragment int
+
+	// PadBlock, when above zero and records are protected, pads each record
+	// so that the encrypted content, its type byte and the padding together
+	// fill a multiple of PadBlock bytes (as far as the record limit allows).
+	// Padded records of different lengths look alike on the wire.
+	PadBlock int
+
+	prot *Protector
 }
+
+// Protect makes every later record protected under p: the fragment goes out
+// encrypted, with the outer type application_data. Pass nil to go back to
+// plaintext records.
+func (wr *Writer) Protect(p *Protector) { wr.prot = p }
 
 func NewWriter(w io.Writer) *Writer {
 	return &Writer{w: w, Version: VersionTLS12, MaxFragment: MaxPlaintext}
@@ -197,6 +211,18 @@ func (wr *Writer) Write(typ ContentType, p []byte) (int, error) {
 	sent := 0
 	for len(p) > 0 {
 		n := min(len(p), max)
+		if wr.prot != nil {
+			rec, err := wr.prot.Seal(typ, p[:n], wr.padding(n))
+			if err != nil {
+				return sent, err
+			}
+			if _, err := wr.w.Write(rec.Marshal()); err != nil {
+				return sent, err
+			}
+			sent += n
+			p = p[n:]
+			continue
+		}
 		need := HeaderLen + n
 		if cap(wr.buf) < need {
 			wr.buf = make([]byte, need)
@@ -211,4 +237,13 @@ func (wr *Writer) Write(typ ContentType, p []byte) (int, error) {
 		p = p[n:]
 	}
 	return sent, nil
+}
+
+// padding is the padding to add to protected content of n bytes.
+func (wr *Writer) padding(n int) int {
+	if wr.PadBlock <= 0 {
+		return 0
+	}
+	pad := (wr.PadBlock - (n+1)%wr.PadBlock) % wr.PadBlock
+	return min(pad, wr.prot.MaxPadding(n))
 }
