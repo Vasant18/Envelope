@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/Vasant18/Envelope/handshake"
+	"github.com/Vasant18/Envelope/keysched"
 	"github.com/Vasant18/Envelope/record"
 )
 
@@ -13,8 +14,12 @@ import (
 type ClientConfig struct {
 	ServerName   string
 	ALPN         []string
-	CipherSuites []uint16 // default: TLS_AES_128_GCM_SHA256
+	CipherSuites []uint16 // default: AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305
 	Groups       []uint16 // default: x25519; a key share is sent for the first
+
+	// KeyLog, if set, receives the handshake traffic secrets, in the format
+	// Wireshark reads.
+	KeyLog *keysched.KeyLog
 }
 
 // Client is a client part-way through the first flight: it holds the
@@ -26,6 +31,8 @@ type Client struct {
 	suites []uint16
 	group  uint16
 	priv   *ecdh.PrivateKey
+	raw    []byte // the ClientHello message as sent
+	log    *keysched.KeyLog
 }
 
 // signatureAlgorithms is what this client offers to verify, in order.
@@ -35,7 +42,7 @@ var signatureAlgorithms = []uint16{0x0403, 0x0807, 0x0804}
 func NewClient(cfg ClientConfig) (*Client, error) {
 	suites := cfg.CipherSuites
 	if len(suites) == 0 {
-		suites = []uint16{TLSAES128GCMSHA256}
+		suites = []uint16{TLSAES128GCMSHA256, TLSAES256GCMSHA384, TLSCHACHA20POLY1305SHA256}
 	}
 	groups := cfg.Groups
 	if len(groups) == 0 {
@@ -85,7 +92,11 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{Hello: hello, suites: suites, group: groups[0], priv: priv}, nil
+	msg, err := hello.Message()
+	if err != nil {
+		return nil, err
+	}
+	return &Client{Hello: hello, suites: suites, group: groups[0], priv: priv, raw: msg.Raw, log: cfg.KeyLog}, nil
 }
 
 // KeyExchange is what the client learns from a ServerHello it accepts.
@@ -95,6 +106,7 @@ type KeyExchange struct {
 	ClientShare  []byte
 	ServerShare  []byte
 	SharedSecret []byte
+	Keys         *HandshakeKeys
 }
 
 func fault(alert record.AlertDescription, format string, args ...any) error {
@@ -152,11 +164,25 @@ func (c *Client) ProcessServerHello(sh *handshake.ServerHello) (*KeyExchange, er
 	if err != nil {
 		return nil, err
 	}
+	// The transcript hashes the ServerHello as sent. Encoding what was parsed
+	// gives the same bytes: every captured ServerHello re-encodes to itself.
+	msg, err := sh.Message()
+	if err != nil {
+		return nil, err
+	}
+	keys, err := deriveHandshakeKeys(sh.CipherSuite, secret, c.raw, msg.Raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := logHandshakeKeys(c.log, c.Hello.Random[:], keys); err != nil {
+		return nil, err
+	}
 	return &KeyExchange{
 		Suite:        sh.CipherSuite,
 		Group:        c.group,
 		ClientShare:  c.priv.PublicKey().Bytes(),
 		ServerShare:  sh.KeyShare.Data,
 		SharedSecret: secret,
+		Keys:         keys,
 	}, nil
 }

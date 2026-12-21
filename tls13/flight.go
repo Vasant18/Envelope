@@ -8,18 +8,28 @@ import (
 	"github.com/Vasant18/Envelope/record"
 )
 
+// ServerHandshake is a server's state after the first flight.
+type ServerHandshake struct {
+	ClientHello *handshake.ClientHello
+	Negotiated  *Negotiated
+	Keys        *HandshakeKeys
+}
+
 // ServeKeyExchange is the first server flight: it reads the ClientHello from
-// rw, negotiates, and writes the ServerHello followed by the compatibility
-// change_cipher_spec that TLS 1.3 servers send. A fault in what the client
-// sent is answered with a fatal alert before the error is returned; a client
-// that does not speak TLS at all gets none.
-func ServeKeyExchange(rw io.ReadWriter, cfg *ServerConfig) (*handshake.ClientHello, *Negotiated, error) {
+// rw, negotiates, writes the ServerHello followed by the compatibility
+// change_cipher_spec that TLS 1.3 servers send, and runs the key schedule to
+// the handshake traffic secrets, which it logs if the config has a key log.
+//
+// A fault in what the client sent is answered with a fatal alert before the
+// error is returned; a client that does not speak TLS at all gets none. On
+// an error after the ClientHello was read, the result still holds it.
+func ServeKeyExchange(rw io.ReadWriter, cfg *ServerConfig) (*ServerHandshake, error) {
 	wr := record.NewWriter(rw)
-	fail := func(err error) (*handshake.ClientHello, *Negotiated, error) {
+	fail := func(err error) (*ServerHandshake, error) {
 		if shouldAlert(err) {
 			wr.Write(record.Alert, record.MarshalAlert(record.LevelFatal, AlertFor(err)))
 		}
-		return nil, nil, err
+		return nil, err
 	}
 
 	rd := record.NewReader(rw)
@@ -38,19 +48,27 @@ func ServeKeyExchange(rw io.ReadWriter, cfg *ServerConfig) (*handshake.ClientHel
 	neg, err := Negotiate(ch, cfg)
 	if err != nil {
 		wr.Write(record.Alert, record.MarshalAlert(record.LevelFatal, AlertFor(err)))
-		return ch, nil, err
+		return &ServerHandshake{ClientHello: ch}, err
 	}
 	out, err := neg.Hello.Message()
 	if err != nil {
-		return ch, nil, err
+		return &ServerHandshake{ClientHello: ch}, err
+	}
+	keys, err := deriveHandshakeKeys(neg.Suite, neg.SharedSecret, msg.Raw, out.Raw)
+	if err != nil {
+		return &ServerHandshake{ClientHello: ch}, err
+	}
+	hs := &ServerHandshake{ClientHello: ch, Negotiated: neg, Keys: keys}
+	if err := logHandshakeKeys(cfg.KeyLog, ch.Random[:], keys); err != nil {
+		return hs, err
 	}
 	if err := record.NewMessageWriter(wr).Write(out); err != nil {
-		return ch, nil, err
+		return hs, err
 	}
 	if _, err := wr.Write(record.ChangeCipherSpec, []byte{1}); err != nil {
-		return ch, nil, err
+		return hs, err
 	}
-	return ch, neg, nil
+	return hs, nil
 }
 
 // shouldAlert reports whether an error is one to answer with an alert: a
@@ -59,8 +77,5 @@ func ServeKeyExchange(rw io.ReadWriter, cfg *ServerConfig) (*handshake.ClientHel
 func shouldAlert(err error) bool {
 	var re *record.Error
 	var retry *RetryRequiredError
-	if errors.As(err, &re) || errors.As(err, &retry) {
-		return true
-	}
-	return false
+	return errors.As(err, &re) || errors.As(err, &retry)
 }

@@ -5,19 +5,24 @@ import (
 	"fmt"
 
 	"github.com/Vasant18/Envelope/handshake"
+	"github.com/Vasant18/Envelope/keysched"
 	"github.com/Vasant18/Envelope/record"
 )
 
 // ServerConfig is what a server will negotiate, in order of preference.
 type ServerConfig struct {
-	CipherSuites []uint16
-	Groups       []uint16
+	CipherSuites []uint16 // default: AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305
+	Groups       []uint16 // default: x25519, P-256
+
+	// KeyLog, if set, receives the handshake traffic secrets of each
+	// connection, in the format Wireshark reads.
+	KeyLog *keysched.KeyLog
 }
 
 func (c *ServerConfig) withDefaults() *ServerConfig {
 	out := *c
 	if len(out.CipherSuites) == 0 {
-		out.CipherSuites = []uint16{TLSAES128GCMSHA256}
+		out.CipherSuites = []uint16{TLSAES128GCMSHA256, TLSAES256GCMSHA384, TLSCHACHA20POLY1305SHA256}
 	}
 	if len(out.Groups) == 0 {
 		out.Groups = []uint16{handshake.GroupX25519, handshake.GroupSecp256r1}
@@ -49,6 +54,11 @@ func Negotiate(ch *handshake.ClientHello, cfg *ServerConfig) (*Negotiated, error
 	for _, g := range cfg.Groups {
 		if !Supports(g) {
 			return nil, fmt.Errorf("tls13: group %s is configured but not implemented", handshake.GroupName(g))
+		}
+	}
+	for _, id := range cfg.CipherSuites {
+		if _, ok := keysched.SuiteByID(id); !ok {
+			return nil, fmt.Errorf("tls13: cipher suite %#04x is configured but not implemented", id)
 		}
 	}
 

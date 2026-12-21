@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/Vasant18/Envelope/handshake"
+	"github.com/Vasant18/Envelope/internal/rfc8448"
+	"github.com/Vasant18/Envelope/keysched"
 	"github.com/Vasant18/Envelope/lab"
 	"github.com/Vasant18/Envelope/record"
 )
@@ -268,7 +270,7 @@ func TestNegotiateFaults(t *testing.T) {
 		}, record.ProtocolVersion},
 		{"two compression methods", func(ch *handshake.ClientHello) { ch.CompressionMethods = []byte{0, 1} }, record.IllegalParameter},
 		{"only a non-null compression method", func(ch *handshake.ClientHello) { ch.CompressionMethods = []byte{1} }, record.IllegalParameter},
-		{"no cipher suite in common", func(ch *handshake.ClientHello) { ch.CipherSuites = []uint16{0x1302, 0xc02f} }, record.HandshakeFailure},
+		{"no cipher suite in common", func(ch *handshake.ClientHello) { ch.CipherSuites = []uint16{0x1304, 0xc02f} }, record.HandshakeFailure},
 		{"no supported_groups", func(ch *handshake.ClientHello) { dropExt(ch, handshake.ExtSupportedGroups) }, record.MissingExtension},
 		{"no key_share", func(ch *handshake.ClientHello) { dropExt(ch, handshake.ExtKeyShare) }, record.MissingExtension},
 		{"share for a group not listed", func(ch *handshake.ClientHello) {
@@ -367,7 +369,7 @@ func TestClientChecksTheServerHello(t *testing.T) {
 		{"session id not echoed", func(sh *handshake.ServerHello) { sh.SessionID = bytes.Repeat([]byte{1}, 32) }, record.IllegalParameter},
 		{"empty session id", func(sh *handshake.ServerHello) { sh.SessionID = nil }, record.IllegalParameter},
 		{"compression selected", func(sh *handshake.ServerHello) { sh.CompressionMethod = 1 }, record.IllegalParameter},
-		{"cipher suite not offered", func(sh *handshake.ServerHello) { sh.CipherSuite = 0x1302 }, record.IllegalParameter},
+		{"cipher suite not offered", func(sh *handshake.ServerHello) { sh.CipherSuite = 0x1304 }, record.IllegalParameter},
 		{"version 0x0303 selected", func(sh *handshake.ServerHello) {
 			replaceServerExt(sh, handshake.SelectedVersionExtension(0x0303))
 		}, record.IllegalParameter},
@@ -478,16 +480,21 @@ func TestNewClientBuildsAReadableClientHello(t *testing.T) {
 // Go's own TLS client as the oracle: it writes its handshake secrets to its
 // key log only after it has accepted a ServerHello and derived keys from the
 // server's key share. So the labels appearing is proof that the ServerHello
-// this code built is one a real implementation takes.
-func TestARealClientAcceptsOurServerHello(t *testing.T) {
+// this code built is one a real implementation takes, and the secrets in the
+// log can be compared byte for byte with the ones this code derived.
+func TestARealClientAcceptsOurServerHelloAndDerivesTheSameSecrets(t *testing.T) {
 	cases := []struct {
-		name  string
-		curve []tls.CurveID
-		want  uint16
+		name   string
+		curve  []tls.CurveID
+		suites []uint16
+		want   uint16
+		suite  uint16
 	}{
-		{"default (hybrid and x25519)", nil, handshake.GroupX25519},
-		{"x25519", []tls.CurveID{tls.X25519}, handshake.GroupX25519},
-		{"P-256", []tls.CurveID{tls.CurveP256}, handshake.GroupSecp256r1},
+		{"default (hybrid and x25519)", nil, nil, handshake.GroupX25519, TLSAES128GCMSHA256},
+		{"x25519", []tls.CurveID{tls.X25519}, nil, handshake.GroupX25519, TLSAES128GCMSHA256},
+		{"P-256", []tls.CurveID{tls.CurveP256}, nil, handshake.GroupSecp256r1, TLSAES128GCMSHA256},
+		{"AES-256-GCM with SHA-384", nil, []uint16{TLSAES256GCMSHA384}, handshake.GroupX25519, TLSAES256GCMSHA384},
+		{"ChaCha20-Poly1305", []tls.CurveID{tls.CurveP256}, []uint16{TLSCHACHA20POLY1305SHA256}, handshake.GroupSecp256r1, TLSCHACHA20POLY1305SHA256},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -497,10 +504,11 @@ func TestARealClientAcceptsOurServerHello(t *testing.T) {
 			}
 			defer ln.Close()
 			type result struct {
-				neg *Negotiated
+				hs  *ServerHandshake
 				err error
 			}
 			done := make(chan result, 1)
+			var ourLog bytes.Buffer
 			go func() {
 				conn, err := ln.Accept()
 				if err != nil {
@@ -509,8 +517,8 @@ func TestARealClientAcceptsOurServerHello(t *testing.T) {
 				}
 				defer conn.Close()
 				conn.SetDeadline(time.Now().Add(5 * time.Second))
-				_, neg, err := ServeKeyExchange(conn, &ServerConfig{})
-				done <- result{neg, err}
+				hs, err := ServeKeyExchange(conn, &ServerConfig{CipherSuites: c.suites, KeyLog: keysched.NewKeyLog(&ourLog)})
+				done <- result{hs, err}
 				// Give the client a moment to read the flight before hanging up.
 				time.Sleep(100 * time.Millisecond)
 			}()
@@ -537,17 +545,56 @@ func TestARealClientAcceptsOurServerHello(t *testing.T) {
 			if r.err != nil {
 				t.Fatalf("server: %v", r.err)
 			}
-			if r.neg.Group != c.want {
-				t.Errorf("group %s, want %s", handshake.GroupName(r.neg.Group), handshake.GroupName(c.want))
+			if r.hs.Negotiated.Group != c.want || r.hs.Negotiated.Suite != c.suite {
+				t.Errorf("group %s, suite %#x; want %s, %#x", handshake.GroupName(r.hs.Negotiated.Group), r.hs.Negotiated.Suite, handshake.GroupName(c.want), c.suite)
 			}
-			log := keylog.String()
+
+			goLog := parseKeyLog(t, keylog.String())
+			random := hex.EncodeToString(r.hs.ClientHello.Random[:])
+			for label, ours := range map[string][]byte{
+				"CLIENT_HANDSHAKE_TRAFFIC_SECRET": r.hs.Keys.ClientSecret,
+				"SERVER_HANDSHAKE_TRAFFIC_SECRET": r.hs.Keys.ServerSecret,
+			} {
+				got, ok := goLog[label]
+				if !ok {
+					t.Errorf("Go's client did not derive %s; it ended with: %v", label, err)
+					continue
+				}
+				if got.random != random {
+					t.Errorf("%s: Go names client random %s, we have %s", label, got.random, random)
+				}
+				if got.secret != hex.EncodeToString(ours) {
+					t.Errorf("%s:\n Go   %s\n ours %x", label, got.secret, ours)
+				}
+			}
+
+			// What this server logged is the same two lines, in the same format.
+			ours := parseKeyLog(t, ourLog.String())
 			for _, label := range []string{"CLIENT_HANDSHAKE_TRAFFIC_SECRET", "SERVER_HANDSHAKE_TRAFFIC_SECRET"} {
-				if !strings.Contains(log, label) {
-					t.Errorf("Go's client did not derive handshake keys (no %s); it ended with: %v", label, err)
+				if ours[label] != goLog[label] {
+					t.Errorf("%s: our key log %+v, Go's %+v", label, ours[label], goLog[label])
 				}
 			}
 		})
 	}
+}
+
+type keyLogLine struct{ random, secret string }
+
+func parseKeyLog(t *testing.T, s string) map[string]keyLogLine {
+	t.Helper()
+	out := map[string]keyLogLine{}
+	for _, line := range strings.Split(s, "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			t.Fatalf("key log line %q", line)
+		}
+		out[f[0]] = keyLogLine{f[1], f[2]}
+	}
+	return out
 }
 
 func TestServeKeyExchangeAnswersFaultsWithTheRightAlert(t *testing.T) {
@@ -728,4 +775,199 @@ func FuzzNegotiate(f *testing.F) {
 			t.Fatalf("incoherent result: %+v", neg)
 		}
 	})
+}
+
+// RFC 8448 section 3 through this package's own glue: the RFC's ClientHello
+// parses and negotiates, its key shares give its shared secret, and
+// deriveHandshakeKeys, given the RFC's messages as sent, gives its handshake
+// traffic secrets.
+func TestRFC8448HandshakeKeys(t *testing.T) {
+	tr, err := rfc8448.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The RFC's ClientHello is one this code reads and would answer.
+	msgs, rest := record.SplitMessages(tr.ClientHello)
+	if len(msgs) != 1 || len(rest) != 0 {
+		t.Fatalf("%d messages, %d bytes over", len(msgs), len(rest))
+	}
+	ch, err := handshake.ParseClientHello(msgs[0].Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.ServerName != "server" || len(ch.CipherSuites) != 3 || len(ch.KeyShares) != 1 || ch.KeyShares[0].Group != handshake.GroupX25519 {
+		t.Errorf("the RFC's ClientHello decodes to %+v", ch)
+	}
+	if again, err := ch.Marshal(); err != nil || !bytes.Equal(again, msgs[0].Body) {
+		t.Error("the RFC's ClientHello does not re-encode to itself")
+	}
+	neg, err := Negotiate(ch, &ServerConfig{})
+	if err != nil || neg.Group != handshake.GroupX25519 || neg.Suite != TLSAES128GCMSHA256 {
+		t.Fatalf("%v", err)
+	}
+	if !bytes.Equal(neg.ClientShare, tr.ClientX25519Public) {
+		t.Error("negotiated against a different client share")
+	}
+
+	// The RFC's ServerHello is one this code reads and the client side accepts.
+	smsgs, _ := record.SplitMessages(tr.ServerHello)
+	sh, err := handshake.ParseServerHello(smsgs[0].Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := sh.Marshal(); err != nil || !bytes.Equal(again, smsgs[0].Body) {
+		t.Error("the RFC's ServerHello does not re-encode to itself")
+	}
+	if sh.CipherSuite != TLSAES128GCMSHA256 || sh.KeyShare == nil || !bytes.Equal(sh.KeyShare.Data, tr.ServerX25519Public) || !bytes.Equal(sh.SessionID, ch.SessionID) {
+		t.Errorf("the RFC's ServerHello decodes to %+v", sh)
+	}
+
+	// The RFC's server key and the client's public share give the RFC's secret,
+	// through crypto/ecdh and through the hand-written ladder.
+	priv, err := curves[handshake.GroupX25519].NewPrivateKey(tr.ServerX25519Private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := agree(handshake.GroupX25519, priv, tr.ClientX25519Public)
+	if err != nil || !bytes.Equal(secret, tr.SharedSecret) {
+		t.Errorf("shared secret %x (%v), want %x", secret, err, []byte(tr.SharedSecret))
+	}
+	if byHand, _ := lab.X25519(tr.ServerX25519Private, tr.ClientX25519Public); !bytes.Equal(byHand, secret) {
+		t.Error("the hand-written ladder disagrees on the RFC's keys")
+	}
+	if pub, _ := lab.X25519(tr.ServerX25519Private, lab.X25519Base[:]); !bytes.Equal(pub, tr.ServerX25519Public) {
+		t.Error("the RFC's server public key is not its private key times the base point")
+	}
+
+	keys, err := deriveHandshakeKeys(TLSAES128GCMSHA256, secret, tr.ClientHello, tr.ServerHello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(keys.ClientSecret, tr.ClientHandshakeTraffic.Expanded) ||
+		!bytes.Equal(keys.ServerSecret, tr.ServerHandshakeTraffic.Expanded) {
+		t.Errorf("handshake traffic secrets %x and %x", keys.ClientSecret, keys.ServerSecret)
+	}
+}
+
+// Our own client and server, over a pipe, for each suite: both sides end with
+// the same handshake traffic secrets, and log the same two lines.
+func TestOurClientAndServerDeriveTheSameHandshakeKeys(t *testing.T) {
+	for _, suite := range []uint16{TLSAES128GCMSHA256, TLSAES256GCMSHA384, TLSCHACHA20POLY1305SHA256} {
+		t.Run(suiteName(suite), func(t *testing.T) {
+			var clientLog, serverLog bytes.Buffer
+			client, err := NewClient(ClientConfig{ServerName: "example.com", KeyLog: keysched.NewKeyLog(&clientLog)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			serverConn, clientConn := net.Pipe()
+			defer clientConn.Close()
+			clientConn.SetDeadline(time.Now().Add(5 * time.Second))
+			type result struct {
+				hs  *ServerHandshake
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				defer serverConn.Close()
+				hs, err := ServeKeyExchange(serverConn, &ServerConfig{CipherSuites: []uint16{suite}, KeyLog: keysched.NewKeyLog(&serverLog)})
+				done <- result{hs, err}
+			}()
+			go clientConn.Write(helloBytes(t, client.Hello))
+
+			rd := record.NewReader(clientConn)
+			first, err := rd.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A pipe has no buffer: the server's second record, the dummy
+			// change_cipher_spec, must be read for it to finish.
+			if _, err := rd.Read(); err != nil {
+				t.Fatal(err)
+			}
+			msgs, _ := record.SplitMessages(first.Fragment)
+			sh, err := handshake.ParseServerHello(msgs[0].Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kx, err := client.ProcessServerHello(sh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := <-done
+			if r.err != nil {
+				t.Fatal(r.err)
+			}
+			if kx.Suite != suite || kx.Keys.Suite.ID != suite {
+				t.Errorf("suite %#x", kx.Suite)
+			}
+			if !bytes.Equal(kx.Keys.ClientSecret, r.hs.Keys.ClientSecret) || !bytes.Equal(kx.Keys.ServerSecret, r.hs.Keys.ServerSecret) {
+				t.Error("the two sides derived different handshake traffic secrets")
+			}
+			if bytes.Equal(kx.Keys.ClientSecret, kx.Keys.ServerSecret) || len(kx.Keys.ClientSecret) != kx.Keys.Suite.HashLen() {
+				t.Errorf("secrets of %d bytes, equal=%v", len(kx.Keys.ClientSecret), bytes.Equal(kx.Keys.ClientSecret, kx.Keys.ServerSecret))
+			}
+			if clientLog.String() != serverLog.String() || strings.Count(clientLog.String(), "\n") != 2 {
+				t.Errorf("key logs differ:\n%s\n%s", clientLog.String(), serverLog.String())
+			}
+			if !bytes.Equal(kx.Keys.Transcript.Sum(), r.hs.Keys.Transcript.Sum()) {
+				t.Error("the two transcripts differ")
+			}
+		})
+	}
+}
+
+func TestServerRefusesAnUnimplementedSuiteInItsConfig(t *testing.T) {
+	_, err := Negotiate(hello(t, nil), &ServerConfig{CipherSuites: []uint16{0x1304}})
+	if err == nil || !strings.Contains(err.Error(), "not implemented") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func suiteName(id uint16) string {
+	s, _ := keysched.SuiteByID(id)
+	return s.Name
+}
+
+// The transcript is what ties the secrets to the hellos: changing any one
+// byte of either message, anywhere, changes both handshake traffic secrets.
+func TestAChangedHelloChangesEverySecret(t *testing.T) {
+	tr, err := rfc8448.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := deriveHandshakeKeys(TLSAES128GCMSHA256, tr.SharedSecret, tr.ClientHello, tr.ServerHello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flip := func(msg []byte, i int) []byte {
+		out := append([]byte(nil), msg...)
+		out[i] ^= 0x01
+		return out
+	}
+	for i := range tr.ClientHello {
+		k, err := deriveHandshakeKeys(TLSAES128GCMSHA256, tr.SharedSecret, flip(tr.ClientHello, i), tr.ServerHello)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Equal(k.ClientSecret, base.ClientSecret) || bytes.Equal(k.ServerSecret, base.ServerSecret) {
+			t.Fatalf("byte %d of the ClientHello changed nothing", i)
+		}
+	}
+	for i := range tr.ServerHello {
+		k, err := deriveHandshakeKeys(TLSAES128GCMSHA256, tr.SharedSecret, tr.ClientHello, flip(tr.ServerHello, i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Equal(k.ClientSecret, base.ClientSecret) || bytes.Equal(k.ServerSecret, base.ServerSecret) {
+			t.Fatalf("byte %d of the ServerHello changed nothing", i)
+		}
+	}
+	// And so does a different shared secret.
+	other := append([]byte(nil), tr.SharedSecret...)
+	other[0] ^= 1
+	k, _ := deriveHandshakeKeys(TLSAES128GCMSHA256, other, tr.ClientHello, tr.ServerHello)
+	if bytes.Equal(k.ClientSecret, base.ClientSecret) {
+		t.Error("the shared secret changed nothing")
+	}
 }
