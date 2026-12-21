@@ -8,7 +8,8 @@ import (
 )
 
 // KeyFromSecret turns a DH secret into a 16-byte AES key. TLS uses HKDF
-// with labels and the transcript instead (L4); one hash is enough here.
+// with labels and the transcript instead (see the key schedule); one hash is
+// enough here.
 func KeyFromSecret(secret []byte) []byte {
 	h := sha256.New()
 	h.Write([]byte("envelope lab key"))

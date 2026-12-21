@@ -1,4 +1,4 @@
-// Package lab holds the L0 crypto lab: small, readable versions of the ideas
+// Package lab holds the crypto lab: small, readable versions of the ideas
 // TLS is built from. Nothing here is used on the real TLS path.
 package lab
 
