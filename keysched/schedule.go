@@ -176,3 +176,22 @@ func FinishedVerifyData(s Suite, finishedKey, transcriptHash []byte) []byte {
 func ResumptionPSK(s Suite, resumptionMaster, ticketNonce []byte) ([]byte, error) {
 	return ExpandLabel(s.Hash, resumptionMaster, "resumption", ticketNonce, s.HashLen())
 }
+
+// BinderKey is the key a resumption PSK binder is made with: the early secret
+// of a schedule that starts from the PSK, put through Derive-Secret with the
+// label "res binder" and an empty transcript.
+func BinderKey(s Suite, psk []byte) ([]byte, error) {
+	early := NewSchedule(s, psk).EarlySecret()
+	return DeriveSecret(s, early, "res binder", EmptyHash(s))
+}
+
+// Binder is the MAC a client puts in a pre_shared_key extension to prove it
+// holds the PSK: a Finished-style MAC, under the binder key, of the hash of
+// the ClientHello up to (not including) the binder list.
+func Binder(s Suite, binderKey, truncatedTranscriptHash []byte) ([]byte, error) {
+	key, err := FinishedKey(s, binderKey)
+	if err != nil {
+		return nil, err
+	}
+	return FinishedVerifyData(s, key, truncatedTranscriptHash), nil
+}

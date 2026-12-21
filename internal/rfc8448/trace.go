@@ -16,6 +16,9 @@ var raw []byte
 //go:embed hrr.json
 var hrrRaw []byte
 
+//go:embed resumed.json
+var resumedRaw []byte
+
 // Hex is a byte string that reads from a hex string in JSON.
 type Hex []byte
 
@@ -140,6 +143,53 @@ type HRRTrace struct {
 func LoadHRR() (*HRRTrace, error) {
 	var t HRRTrace
 	if err := json.Unmarshal(hrrRaw, &t); err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// ResumedTrace is RFC 8448, section 4: the handshake that resumes the one of
+// section 3 with its session ticket. Messages are handshake messages as sent,
+// header included. The ClientHello prefix is the hello without its binder
+// list, which is what the binder is computed over.
+type ResumedTrace struct {
+	ClientX25519Private Hex `json:"client_x25519_private"`
+	ClientX25519Public  Hex `json:"client_x25519_public"`
+	PSK                 Hex `json:"psk"`
+	EarlySecret         Hex `json:"early_secret"`
+
+	ClientHelloPrefix Hex `json:"client_hello_prefix"`
+	BinderHash        Hex `json:"binder_hash"`
+	BinderPRK         Hex `json:"binder_prk"`
+	BinderInfo        Hex `json:"binder_info"`
+	BinderFinishedKey Hex `json:"binder_finished_key"`
+	Binder            Hex `json:"binder"`
+	ClientHello       Hex `json:"client_hello"`
+
+	ServerX25519Private Hex `json:"server_x25519_private"`
+	ServerX25519Public  Hex `json:"server_x25519_public"`
+	ServerHello         Hex `json:"server_hello"`
+
+	HandshakeSecretIKM Hex `json:"handshake_secret_ikm"`
+	HandshakeSecret    Hex `json:"handshake_secret"`
+	MasterSecret       Hex `json:"master_secret"`
+
+	ClientHandshakeTraffic   Derivation `json:"client_handshake_traffic"`
+	ServerHandshakeTraffic   Derivation `json:"server_handshake_traffic"`
+	ClientApplicationTraffic Derivation `json:"client_application_traffic"`
+	ServerApplicationTraffic Derivation `json:"server_application_traffic"`
+
+	EncryptedExtensions Hex `json:"encrypted_extensions"`
+	ServerFinished      Hex `json:"server_finished"`
+	ServerHelloRecord   Hex `json:"server_hello_record"`
+	ServerFlightPayload Hex `json:"server_flight_payload"`
+	ServerFlightRecord  Hex `json:"server_flight_record"`
+}
+
+// LoadResumed decodes the resumed-handshake trace.
+func LoadResumed() (*ResumedTrace, error) {
+	var t ResumedTrace
+	if err := json.Unmarshal(resumedRaw, &t); err != nil {
 		return nil, err
 	}
 	return &t, nil

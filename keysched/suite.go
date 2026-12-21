@@ -3,6 +3,7 @@ package keysched
 import (
 	"crypto/sha256"
 	"crypto/sha512"
+	"encoding"
 	"hash"
 )
 
@@ -43,16 +44,32 @@ func SuiteByID(id uint16) (Suite, bool) {
 // been said so far, so an attacker who changes any earlier message changes
 // every key after it.
 type Transcript struct {
-	h hash.Hash
+	h     hash.Hash
+	suite Suite
 }
 
-func NewTranscript(s Suite) *Transcript { return &Transcript{h: s.Hash()} }
+func NewTranscript(s Suite) *Transcript { return &Transcript{h: s.Hash(), suite: s} }
 
 // Add appends a handshake message.
 func (t *Transcript) Add(message []byte) { t.h.Write(message) }
 
 // Sum is the hash of everything added so far. It does not end the transcript.
 func (t *Transcript) Sum() []byte { return t.h.Sum(nil) }
+
+// Clone is a copy of the transcript that goes its own way: a binder is the
+// hash of the transcript so far plus a ClientHello that is not yet complete,
+// which must not become part of the transcript itself.
+func (t *Transcript) Clone() *Transcript {
+	state, err := t.h.(encoding.BinaryMarshaler).MarshalBinary()
+	if err != nil {
+		panic("keysched: a hash that cannot save its state: " + err.Error())
+	}
+	h := t.suite.Hash()
+	if err := h.(encoding.BinaryUnmarshaler).UnmarshalBinary(state); err != nil {
+		panic("keysched: a hash that cannot restore its state: " + err.Error())
+	}
+	return &Transcript{h: h, suite: t.suite}
+}
 
 // ReplaceWithMessageHash is what a HelloRetryRequest does to the transcript
 // (RFC 8446, section 4.4.1): the first ClientHello, added so far, is replaced

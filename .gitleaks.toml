@@ -9,6 +9,7 @@ description = "published and throwaway test vectors"
 paths = [
   '''internal/rfc8448/simple-1rtt\.json''',
   '''internal/rfc8448/hrr\.json''',
+  '''internal/rfc8448/resumed\.json''',
   '''internal/rfc8439/vectors\.json''',
   '''chacha20poly1305/testdata/openssl\.json''',
 ]
