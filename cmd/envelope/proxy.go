@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -147,10 +149,29 @@ type proxy struct {
 }
 
 // Headers this proxy sets from what it knows, and so removes from what a
-// client sends: otherwise a client could say who it is.
-var vouchedHeaders = []string{"X-Real-Ip", "X-Forwarded-Server"}
+// client sends: otherwise a client could say who it is. Names are compared after
+// lower-casing and turning "_" into "-", since a backend that maps headers to
+// environment variables (CGI, WSGI, PHP) cannot tell X_Client_Cert_Subject from
+// X-Client-Cert-Subject, and would take the client's for the proxy's.
+var (
+	vouchedHeaders  = []string{"forwarded", "x-real-ip"}
+	vouchedPrefixes = []string{"x-forwarded-", "x-envelope-", "x-client-cert-"}
+)
 
-const vouchedPrefixes = "X-Envelope-,X-Client-Cert-"
+func vouched(name string) bool {
+	n := strings.ReplaceAll(strings.ToLower(name), "_", "-")
+	for _, v := range vouchedHeaders {
+		if n == v {
+			return true
+		}
+	}
+	for _, p := range vouchedPrefixes {
+		if strings.HasPrefix(n, p) {
+			return true
+		}
+	}
+	return false
+}
 
 func newProxyHandler(o proxyOptions) (http.Handler, error) {
 	if o.backend == nil || (o.backend.Scheme != "http" && o.backend.Scheme != "https") {
@@ -179,14 +200,9 @@ func newProxyHandler(o proxyOptions) (http.Handler, error) {
 func (p *proxy) rewrite(pr *httputil.ProxyRequest) {
 	pr.SetURL(p.opts.backend)
 	pr.Out.Host = pr.In.Host
-	for _, name := range vouchedHeaders {
-		pr.Out.Header.Del(name)
-	}
 	for k := range pr.Out.Header {
-		for _, prefix := range strings.Split(vouchedPrefixes, ",") {
-			if strings.HasPrefix(k, prefix) {
-				delete(pr.Out.Header, k)
-			}
+		if vouched(k) {
+			delete(pr.Out.Header, k)
 		}
 	}
 	if host, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
@@ -203,24 +219,32 @@ func (p *proxy) rewrite(pr *httputil.ProxyRequest) {
 		}
 		pr.Out.Header.Set("X-Envelope-Tls", fmt.Sprintf("TLSv1.3 %s %s %s", bareName(handshake.CipherSuiteName(st.CipherSuite)), bareName(handshake.GroupName(st.Group)), how))
 		if st.ServerName != "" {
-			pr.Out.Header.Set("X-Envelope-Sni", cleanHeader(st.ServerName))
+			pr.Out.Header.Set("X-Envelope-Sni", encodeHeader(st.ServerName))
 		}
 		// Only certificates the server verified: the handshake refused any other.
+		// The whole distinguished name and a fingerprint, not a name picked out
+		// of it, so two certificates are never reported alike.
 		if len(st.PeerCertificates) > 0 {
 			leaf := st.PeerCertificates[0]
-			pr.Out.Header.Set("X-Client-Cert-Subject", cleanHeader(nameOf(leaf)))
-			pr.Out.Header.Set("X-Client-Cert-Issuer", cleanHeader(leaf.Issuer.CommonName))
+			sum := sha256.Sum256(leaf.Raw)
+			pr.Out.Header.Set("X-Client-Cert-Subject", encodeHeader(leaf.Subject.String()))
+			pr.Out.Header.Set("X-Client-Cert-Issuer", encodeHeader(leaf.Issuer.String()))
+			pr.Out.Header.Set("X-Client-Cert-Sha256", hex.EncodeToString(sum[:]))
 		}
 	}
 }
 
-// cleanHeader keeps printable ASCII, so a name from a certificate or a hello
-// cannot add a line to the request.
-func cleanHeader(s string) string {
+// encodeHeader makes a value from a certificate or a hello safe to put in a
+// header without changing what it says: printable ASCII stays, and everything
+// else (and "%") becomes %XX, so a backend can decode it and two different values
+// never come out the same.
+func encodeHeader(s string) string {
 	var b strings.Builder
-	for _, r := range s {
-		if r >= 0x20 && r < 0x7f {
-			b.WriteRune(r)
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c >= 0x20 && c < 0x7f && c != '%' {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
 		}
 	}
 	return b.String()

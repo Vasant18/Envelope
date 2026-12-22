@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -389,6 +391,7 @@ func TestProxyPassesTheVerifiedClientIdentity(t *testing.T) {
 		cfg.ClientAuth, cfg.ClientRoots = tls13.RequestClientCert, []*x509.Certificate{clientCA.Cert}
 	})
 	spoof := http.Header{"X-Client-Cert-Subject": {"admin"}}
+	want := sha256.Sum256(cid.Chain[0])
 
 	_, page := rig.fetch(t, "GET", "/", spoof, "", nil)
 	if strings.Contains(page, "X-Client-Cert") || strings.Contains(page, "admin") {
@@ -399,7 +402,8 @@ func TestProxyPassesTheVerifiedClientIdentity(t *testing.T) {
 	for i, wantHow := range []string{"full", "resumed"} {
 		// A new connection each time; the second resumes the first's session.
 		_, page = rig.fetch(t, "GET", "/", spoof, "", cfg)
-		if !strings.Contains(page, "X-Client-Cert-Subject: alice") || strings.Contains(page, "admin") || !strings.Contains(page, "X-Envelope-Tls: TLSv1.3 TLS_AES_128_GCM_SHA256 X25519MLKEM768 "+wantHow) {
+		if !strings.Contains(page, "X-Client-Cert-Sha256: "+hex.EncodeToString(want[:])) || !strings.Contains(page, "X-Client-Cert-Issuer: CN=client CA") ||
+			!strings.Contains(page, "X-Client-Cert-Subject: CN=alice") || strings.Contains(page, "admin") || !strings.Contains(page, "X-Envelope-Tls: TLSv1.3 TLS_AES_128_GCM_SHA256 X25519MLKEM768 "+wantHow) {
 			t.Errorf("connection %d (%s):\n%s", i+1, wantHow, page)
 		}
 	}
@@ -417,16 +421,41 @@ func TestProxyUsage(t *testing.T) {
 	}
 }
 
-// A name from a certificate or a hello cannot add a line to a header.
-func TestCleanHeaderKeepsPrintableASCII(t *testing.T) {
+// A value from a certificate or a hello cannot add a line to a header, and two
+// different values never come out the same.
+func TestEncodeHeaderIsSafeAndReversible(t *testing.T) {
 	for in, want := range map[string]string{
-		"alice":                   "alice",
-		"a\r\nX-Evil: 1":          "aX-Evil: 1",
-		"caf\u00e9 \x00 \x7f end": "caf   end",
-		"\u202eright-to-left":     "right-to-left",
+		"alice":          "alice",
+		"a\r\nX-Evil: 1": "a%0D%0AX-Evil: 1",
+		"caf\u00e9":      "caf%C3%A9",
+		"100%":           "100%25",
+		"a\x00b \x7f":    "a%00b %7F",
 	} {
-		if got := cleanHeader(in); got != want {
+		got := encodeHeader(in)
+		if got != want {
 			t.Errorf("%q -> %q, want %q", in, got, want)
 		}
+		if strings.ContainsAny(got, "\r\n") {
+			t.Errorf("%q still has a line break", got)
+		}
+	}
+	if encodeHeader("al\u00efce") == encodeHeader("alce") || encodeHeader("a\x00b") == encodeHeader("ab") {
+		t.Error("two different names came out alike")
+	}
+}
+
+// A backend that turns "_" into "-" would read X_Client_Cert_Subject as the
+// proxy's header: the proxy removes those too, whatever the case.
+func TestProxyRemovesSpoofedHeaderSpellings(t *testing.T) {
+	rig := startProxy(t, nil)
+	_, page := rig.fetch(t, "GET", "/", http.Header{
+		"X_client_cert_subject": {"admin"},
+		"X_envelope_tls":        {"admin"},
+		"X_real_ip":             {"admin"},
+		"X-Forwarded_For":       {"admin"},
+		"x-client-cert-issuer":  {"admin"},
+	}, "", nil)
+	if strings.Contains(strings.ToLower(page), "admin") || strings.Contains(strings.ToLower(page), "client_cert") {
+		t.Errorf("a spoofed header reached the backend:\n%s", page)
 	}
 }

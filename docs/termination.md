@@ -64,18 +64,27 @@ on what it knows, in headers:
 | `X-Forwarded-Host` | the `Host` the client asked for (the `Host` header itself is passed on unchanged) |
 | `X-Envelope-Tls` | version, cipher suite, key exchange group, and `full` or `resumed` |
 | `X-Envelope-Sni` | the server name in the ClientHello |
-| `X-Client-Cert-Subject`, `X-Client-Cert-Issuer` | the client certificate, if the handshake checked one |
+| `X-Client-Cert-Subject`, `-Issuer`, `-Sha256` | the client certificate, if the handshake checked one: the whole distinguished names (RFC 4514) and the SHA-256 of the certificate |
 
 **A client must not be able to write these.** If a request arrives with its own
 `X-Forwarded-For: 10.0.0.1` or `X-Client-Cert-Subject: admin`, and the proxy only
 adds to the headers, a backend that trusts them is told what the client wants it to
-believe. So the proxy removes `Forwarded`, `X-Forwarded-*`, `X-Real-Ip` and anything
-starting with `X-Envelope-` or `X-Client-Cert-` before it sets its own. Values taken
-from the connection (a name from a certificate, the SNI) are cut down to printable
-ASCII, so they cannot add a line. The tests send each of these spoofed and check that
-the backend sees only the proxy's values. This proxy overwrites `X-Forwarded-For`
-rather than appending to it, since it is the first hop: behind another proxy that
-should be trusted, that would be a different decision.
+believe. So the proxy removes `Forwarded`, `X-Real-Ip` and everything starting with
+`X-Forwarded-`, `X-Envelope-` or `X-Client-Cert-` before it sets its own.
+
+The comparison is after lower-casing and turning `_` into `-`. A backend that maps
+headers to environment variables (CGI, WSGI, PHP) cannot tell `X_Client_Cert_Subject`
+from `X-Client-Cert-Subject`, so a client could write the first and have it taken for
+the second; the first version of this filter let `X-Forwarded_For` through, and a
+test caught it.
+
+Values taken from the connection are encoded, not cleaned: printable ASCII stays and
+every other byte (and `%`) becomes `%XX`, so a name cannot add a line to the request
+and two different names never come out alike (cutting out the characters that do not
+fit would make `alïce` and `alce` the same person). The certificate is reported as its
+full distinguished name and a fingerprint, not a common name picked out of it. This
+proxy overwrites `X-Forwarded-For` rather than appending to it, since it is the first
+hop: behind another proxy that should be trusted, that would be a different decision.
 
 Client certificates work as before (`-clientca`, `-clientauth request|require`), and
 the identity headers are still there on a resumed connection, because the ticket
@@ -111,7 +120,7 @@ history is one).
 ## 6. How it was checked
 
 - the backend receives the method, path, query, body and `Host`; the headers above
-  are present, and every spoofed one is gone;
+  are present, and every spoofed one is gone, also with underscores and other case;
 - a recording relay on the client side captures the connection: neither the form
   nor the path nor the method is in it, while the proxy's inspect output and the
   backend's log have them;
@@ -123,7 +132,7 @@ history is one).
 - an HTTPS backend, trusted and not;
 - a client certificate: headers when it is presented, none when it is not, none
   forged, and the same on a resumed connection;
-- 12 planted bugs in the proxy, all caught (two needed new tests: the cleaning of
+- 12 planted bugs in the proxy, all caught (two needed new tests: the encoding of
   header values, and a check that turned out to be redundant and was removed); a
   thirteenth, not setting `Host` explicitly, changes nothing in this Go version.
 
