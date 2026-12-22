@@ -78,6 +78,9 @@ from `X-Client-Cert-Subject`, so a client could write the first and have it take
 the second; the first version of this filter let `X-Forwarded_For` through, and a
 test caught it.
 
+A client's request trailers (headers sent after the body) are dropped too: a backend
+that merges them into the headers would otherwise take `X-Client-Cert-Subject` from one.
+
 Values taken from the connection are encoded, not cleaned: printable ASCII stays and
 every other byte (and `%`) becomes `%XX`, so a name cannot add a line to the request
 and two different names never come out alike (cutting out the characters that do not
