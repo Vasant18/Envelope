@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // ErrKeyUpdateRequired is returned when a key has protected as many records
@@ -22,6 +23,13 @@ type Protector struct {
 	iv    [12]byte
 	seq   uint64
 	limit uint64
+
+	// Scratch for the nonce and the associated data of the record being
+	// protected: arrays on the stack that are passed to an interface method
+	// escape to the heap, one small allocation for each record. A protector is
+	// used by one goroutine at a time, so these are safe to share.
+	nonceBuf [12]byte
+	adBuf    [HeaderLen]byte
 }
 
 // NewProtector returns a Protector for a traffic key's AEAD and 12-byte IV.
@@ -46,23 +54,15 @@ func (p *Protector) Limit() uint64 { return p.limit }
 // nonce is the 64-bit record count, as 8 bytes padded on the left with zeros
 // to the length of the IV, XORed with the IV. Two records of one key never
 // share a nonce because no two have the same count.
-func (p *Protector) nonce() [12]byte {
-	n := p.iv
+func (p *Protector) nonce() []byte {
+	n := p.nonceBuf[:]
+	copy(n, p.iv[:])
 	var seq [8]byte
 	binary.BigEndian.PutUint64(seq[:], p.seq)
 	for i := 0; i < 8; i++ {
 		n[4+i] ^= seq[i]
 	}
 	return n
-}
-
-// additionalData is the header of the record: the outer type, the legacy
-// version and the length of the encrypted part. It is sent in the clear and
-// authenticated, so a changed header fails like a changed byte of data.
-func additionalData(version uint16, length int) [HeaderLen]byte {
-	var ad [HeaderLen]byte
-	putHeader(ad[:], ApplicationData, version, length)
-	return ad
 }
 
 // MaxPadding is the most padding a record with content of n bytes may carry.
@@ -75,38 +75,65 @@ func (p *Protector) MaxPadding(n int) int {
 // goes out with the outer type application_data. padding is the number of
 // zero bytes to add after the type, which hides the true length.
 func (p *Protector) Seal(typ ContentType, content []byte, padding int) (Record, error) {
+	wire, err := p.SealAppend(nil, typ, content, padding)
+	if err != nil {
+		return Record{}, err
+	}
+	return Record{Type: ApplicationData, Version: VersionTLS12, Fragment: wire[HeaderLen:]}, nil
+}
+
+// SealAppend is Seal that appends the record as it goes on the wire, header
+// included, to dst, and returns the longer slice. The content is copied once into
+// the space the record will occupy and encrypted where it lies, so with a dst that
+// has room (a writer's buffer, reused) nothing is allocated.
+func (p *Protector) SealAppend(dst []byte, typ ContentType, content []byte, padding int) ([]byte, error) {
 	if !typ.Valid() {
-		return Record{}, fmt.Errorf("record: cannot protect content type %d", uint8(typ))
+		return dst, fmt.Errorf("record: cannot protect content type %d", uint8(typ))
 	}
 	if len(content) > MaxPlaintext {
-		return Record{}, fmt.Errorf("record: content of %d bytes, at most %d", len(content), MaxPlaintext)
+		return dst, fmt.Errorf("record: content of %d bytes, at most %d", len(content), MaxPlaintext)
 	}
 	if padding < 0 || padding > p.MaxPadding(len(content)) {
-		return Record{}, fmt.Errorf("record: padding of %d bytes does not fit", padding)
+		return dst, fmt.Errorf("record: padding of %d bytes does not fit", padding)
 	}
 	if p.seq == ^uint64(0) || (p.limit > 0 && p.seq >= p.limit) {
-		return Record{}, ErrKeyUpdateRequired
+		return dst, ErrKeyUpdateRequired
 	}
 
-	inner := make([]byte, 0, len(content)+1+padding)
-	inner = append(inner, content...)
-	inner = append(inner, byte(typ))
-	inner = append(inner, make([]byte, padding)...)
+	overhead := p.aead.Overhead()
+	innerLen := len(content) + 1 + padding
+	start := len(dst)
+	dst = slices.Grow(dst, HeaderLen+innerLen+overhead)[:start+HeaderLen+innerLen]
+	header := dst[start : start+HeaderLen]
+	putHeader(header, ApplicationData, VersionTLS12, innerLen+overhead)
+	inner := dst[start+HeaderLen:]
+	copy(inner, content)
+	inner[len(content)] = byte(typ)
+	clear(inner[len(content)+1:])
 
-	ad := additionalData(VersionTLS12, len(inner)+p.aead.Overhead())
-	nonce := p.nonce()
-	fragment := p.aead.Seal(nil, nonce[:], inner, ad[:])
+	sealed := p.aead.Seal(inner[:0], p.nonce(), inner, header)
 	p.seq++
-	return Record{Type: ApplicationData, Version: VersionTLS12, Fragment: fragment}, nil
+	return dst[:start+HeaderLen+len(sealed)], nil
 }
 
 // Open decrypts a record and returns the real content type and the content,
-// with the padding removed. Faults are *Error with the alert to send:
-// a record that is not application_data after the keys changed, one that does
-// not authenticate (changed, out of order, from another key, or too short to
-// hold a tag), one with nothing but padding, a content type that is not
+// with the padding removed. The record is left as it was. Faults are *Error with
+// the alert to send: a record that is not application_data after the keys changed,
+// one that does not authenticate (changed, out of order, from another key, or too
+// short to hold a tag), one with nothing but padding, a content type that is not
 // allowed under protection, or content over the limit.
 func (p *Protector) Open(rec Record) (ContentType, []byte, error) {
+	return p.open(rec, false)
+}
+
+// OpenInPlace is Open that decrypts into the record's own fragment, which it
+// overwrites: the content returned lies in the space the ciphertext was in. For a
+// caller that owns the record and will not use the ciphertext again.
+func (p *Protector) OpenInPlace(rec Record) (ContentType, []byte, error) {
+	return p.open(rec, true)
+}
+
+func (p *Protector) open(rec Record, inPlace bool) (ContentType, []byte, error) {
 	if rec.Type != ApplicationData {
 		return 0, nil, &Error{UnexpectedMessage, fmt.Sprintf("%s record where a protected one was due", rec.Type)}
 	}
@@ -116,9 +143,12 @@ func (p *Protector) Open(rec Record) (ContentType, []byte, error) {
 	if len(rec.Fragment) < p.aead.Overhead()+1 {
 		return 0, nil, &Error{BadRecordMAC, "protected record too short to hold a tag and a type"}
 	}
-	ad := additionalData(rec.Version, len(rec.Fragment))
-	nonce := p.nonce()
-	inner, err := p.aead.Open(nil, nonce[:], rec.Fragment, ad[:])
+	putHeader(p.adBuf[:], ApplicationData, rec.Version, len(rec.Fragment))
+	var out []byte
+	if inPlace {
+		out = rec.Fragment[:0]
+	}
+	inner, err := p.aead.Open(out, p.nonce(), rec.Fragment, p.adBuf[:])
 	if err != nil {
 		return 0, nil, &Error{BadRecordMAC, "record does not authenticate"}
 	}
@@ -186,7 +216,7 @@ func (r *ProtectedReader) Read() (Record, error) {
 			}
 			continue
 		}
-		typ, content, err := r.p.Open(rec)
+		typ, content, err := r.p.OpenInPlace(rec)
 		if err != nil {
 			return Record{}, err
 		}

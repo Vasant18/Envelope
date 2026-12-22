@@ -133,6 +133,7 @@ func (c *Conn) recordHandshakeStats(st *ConnectionState) {
 func Server(conn net.Conn, cfg *ServerConfig) *Conn {
 	c := &Conn{conn: conn, cfg: cfg.withDefaults()}
 	c.rd = record.NewReader(&meter{conn, c})
+	c.rd.Reuse = true // what a connection reads is copied or used before the next record
 	c.wr = record.NewWriter(&meter{conn, c})
 	return c
 }
@@ -142,6 +143,7 @@ func Server(conn net.Conn, cfg *ServerConfig) *Conn {
 func ClientConn(conn net.Conn, cfg *ClientConfig) *Conn {
 	c := &Conn{conn: conn, ccfg: cfg, isClient: true}
 	c.rd = record.NewReader(&meter{conn, c})
+	c.rd.Reuse = true // what a connection reads is copied or used before the next record
 	c.wr = record.NewWriter(&meter{conn, c})
 	return c
 }
@@ -244,6 +246,9 @@ func (c *Conn) Read(p []byte) (int, error) {
 }
 
 func isTimeout(err error) bool {
+	if err == nil {
+		return false // errors.As allocates, and almost every record has no error
+	}
 	var ne net.Error
 	return errors.As(err, &ne) && ne.Timeout()
 }

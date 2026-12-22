@@ -556,3 +556,10 @@ func FuzzSealOpen(f *testing.F) {
 		}
 	})
 }
+
+// additionalData is the header of a protected record, which is its associated data.
+func additionalData(version uint16, length int) [HeaderLen]byte {
+	var ad [HeaderLen]byte
+	putHeader(ad[:], ApplicationData, version, length)
+	return ad
+}

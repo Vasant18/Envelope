@@ -107,6 +107,14 @@ type Reader struct {
 	typ    ContentType
 	ver    uint16
 
+	// Reuse makes the reader read every fragment into one buffer it keeps, so a
+	// fragment it returns is good only until the next Read. A reader whose
+	// caller copies what it needs before reading on (a connection) allocates
+	// nothing per record that way; the default, a new slice per record, lets
+	// callers hold on to records.
+	Reuse bool
+	spare []byte
+
 	// Limit is the largest fragment accepted. Plaintext records may not
 	// exceed MaxPlaintext; once records are protected the limit is
 	// MaxCiphertext. A new Reader accepts the larger limit.
@@ -167,7 +175,15 @@ func (rd *Reader) Read() (Record, error) {
 			return Record{}, &Error{RecordOverflow, fmt.Sprintf("record of %d bytes exceeds the limit of %d", n, rd.Limit)}
 		}
 		rd.typ, rd.ver = typ, version
-		rd.frag, rd.fragN, rd.inBody = make([]byte, n), 0, true
+		if rd.Reuse {
+			if cap(rd.spare) < n {
+				rd.spare = make([]byte, n)
+			}
+			rd.frag = rd.spare[:n]
+		} else {
+			rd.frag = make([]byte, n)
+		}
+		rd.fragN, rd.inBody = 0, true
 	}
 
 	for rd.fragN < len(rd.frag) {
@@ -248,11 +264,11 @@ func (wr *Writer) Write(typ ContentType, p []byte) (int, error) {
 	for len(p) > 0 {
 		n := min(len(p), max)
 		if wr.prot != nil {
-			rec, err := wr.prot.Seal(typ, p[:n], wr.padding(n))
-			if err != nil {
+			var err error
+			if wr.buf, err = wr.prot.SealAppend(wr.buf[:0], typ, p[:n], wr.padding(n)); err != nil {
 				return sent, err
 			}
-			if _, err := wr.w.Write(rec.Marshal()); err != nil {
+			if _, err := wr.w.Write(wr.buf); err != nil {
 				return sent, err
 			}
 			sent += n
