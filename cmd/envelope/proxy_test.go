@@ -91,6 +91,11 @@ func mustURL(t *testing.T, s string) *url.URL {
 // fetch makes one request to the proxy with this project's own TLS client.
 func (rig *proxyRig) fetch(t *testing.T, method, path string, header http.Header, body string, cfg *tls13.ClientConfig) (int, string) {
 	t.Helper()
+	return rig.fetchWith(t, method, path, header, body, cfg, nil)
+}
+
+func (rig *proxyRig) fetchWith(t *testing.T, method, path string, header http.Header, body string, cfg *tls13.ClientConfig, mutate func(*http.Request)) (int, string) {
+	t.Helper()
 	base := tls13.ClientConfig{Roots: []*x509.Certificate{rig.ca.Cert}, ALPN: []string{"http/1.1"}}
 	if cfg != nil {
 		base = *cfg
@@ -110,6 +115,9 @@ func (rig *proxyRig) fetch(t *testing.T, method, path string, header http.Header
 	}
 	for k, vs := range header {
 		req.Header[k] = vs
+	}
+	if mutate != nil {
+		mutate(req)
 	}
 	resp, err := (&http.Client{Transport: tr}).Do(req)
 	if err != nil {
@@ -457,5 +465,21 @@ func TestProxyRemovesSpoofedHeaderSpellings(t *testing.T) {
 	}, "", nil)
 	if strings.Contains(strings.ToLower(page), "admin") || strings.Contains(strings.ToLower(page), "client_cert") {
 		t.Errorf("a spoofed header reached the backend:\n%s", page)
+	}
+}
+
+// Trailers come after the body and some backends merge them into the headers: a
+// client's are not forwarded, so they cannot carry an identity.
+func TestProxyDoesNotForwardRequestTrailers(t *testing.T) {
+	rig := startProxy(t, nil)
+	status, page := rig.fetchWith(t, "POST", "/upload", nil, "payload", nil, func(r *http.Request) {
+		r.ContentLength = -1 // chunked, so there is a place for trailers
+		r.Trailer = http.Header{"X-Client-Cert-Subject": {"admin"}, "X-Forwarded-For": {"6.6.6.6"}}
+	})
+	if status != 200 || !strings.Contains(page, `body (7 bytes): "payload"`) {
+		t.Fatalf("%d\n%s", status, page)
+	}
+	if strings.Contains(page, "admin") || strings.Contains(page, "6.6.6.6") || strings.Contains(strings.ToLower(page), "trailer") {
+		t.Errorf("a trailer reached the backend:\n%s", page)
 	}
 }

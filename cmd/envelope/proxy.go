@@ -205,6 +205,10 @@ func (p *proxy) rewrite(pr *httputil.ProxyRequest) {
 			delete(pr.Out.Header, k)
 		}
 	}
+	// Trailers follow the body and a backend may merge them into the headers, so
+	// a client's are not passed on: they could carry any of the headers above.
+	pr.Out.Trailer = nil
+	pr.Out.Header.Del("Trailer")
 	if host, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
 		pr.Out.Header.Set("X-Forwarded-For", host)
 	}

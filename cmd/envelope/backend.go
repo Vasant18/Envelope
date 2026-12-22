@@ -47,6 +47,11 @@ func backendHandler(log io.Writer) http.Handler {
 			}
 		}
 		fmt.Fprintf(&b, "\nbody (%d bytes): %q\n", len(body), body)
+		for k, vs := range r.Trailer {
+			for _, v := range vs {
+				fmt.Fprintf(&b, "trailer %s: %s\n", k, v)
+			}
+		}
 		fmt.Fprint(log, "[backend] "+strings.ReplaceAll(b.String(), "\n", "\n          ")+"\n")
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, b.String())
