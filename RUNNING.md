@@ -23,6 +23,7 @@ ports.
 | `scripts/keyx.sh` | `127.0.0.1:17704` (x25519 and P-256), `127.0.0.1:17705` (x25519 only) | until the script ends |
 | `scripts/serve.sh` | `127.0.0.1:17706` | until the script ends |
 | `scripts/get.sh` | `127.0.0.1:17706` (envelope serve), `127.0.0.1:17707` (openssl s_server) | until the script ends |
+| `scripts/proxy.sh` | `127.0.0.1:17708` (proxy), `127.0.0.1:17709` (backend), `127.0.0.1:17710` (tap) | until the script ends |
 | `scripts/resume.sh` | `127.0.0.1:17706` (envelope serve), `127.0.0.1:17707` (openssl s_server) | until the script ends |
 | `envelope get` | none | runs and exits |
 | `envelope attack` | none (in-memory connections) | runs and exits |
@@ -36,10 +37,10 @@ ports.
 Before a script, check its ports are free:
 
 ```
-lsof -nP -iTCP:17701 -iTCP:17702 -iTCP:17704 -iTCP:17705 -iTCP:17706 -iTCP:17707 -sTCP:LISTEN
+lsof -nP -iTCP:17701 -iTCP:17702 -iTCP:17704 -iTCP:17705 -iTCP:17706 -iTCP:17707 -iTCP:17708 -iTCP:17709 -iTCP:17710 -sTCP:LISTEN
 ```
 
-`scripts/tap.sh`, `scripts/keyx.sh`, `scripts/serve.sh`, `scripts/get.sh` and `scripts/resume.sh` need `openssl` and `curl`, build the
+`scripts/tap.sh`, `scripts/keyx.sh`, `scripts/serve.sh`, `scripts/get.sh`, `scripts/resume.sh` and `scripts/proxy.sh` need `openssl` and `curl`, build the
 binary into a temporary directory, and stop what they started when they end, pass or fail.
 If it is killed, stop the leftovers by port, not by name:
 `kill $(lsof -ti :17702 -sTCP:LISTEN)`.

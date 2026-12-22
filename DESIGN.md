@@ -109,7 +109,7 @@ something outside Envelope:
 | Robustness | HelloRetryRequest from both sides with RFC 8448's retry reproduced; KeyUpdate in both directions across the three suites, Go and OpenSSL; handshake timeouts, reads that survive a deadline, alerts that end the connection |
 | Post-quantum hybrid | X25519MLKEM768 and SecP256r1MLKEM768 with `crypto/mlkem`; Go, OpenSSL 4.1 and real sites (Cloudflare, Google, Wikipedia) interoperate; harvest-now-decrypt-later explained |
 | Resumption | NewSessionTicket, PSK binders, measured handshake savings; RFC 8448's resumed handshake reproduced, Go, OpenSSL and real sites resume with it |
-| Termination | Envelope in front of a plain-HTTP backend (Ferrum or a Python server): decrypt, show the plaintext a WAF sees, add X-Forwarded-For, forward in clear or re-encrypt (bridging) |
+| Termination | Envelope in front of a plain-HTTP backend: decrypt, show the plaintext a WAF sees, add X-Forwarded-For and drop the ones a client writes, forward in clear or re-encrypt (bridging) |
 | Numbers | Handshakes per second against throughput; pprof of where the CPU goes; buffer reuse and escape analysis; against `crypto/tls` and `openssl s_server` |
 
 Each part: a short note, the code, tests against the outside checks above,

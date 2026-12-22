@@ -14,7 +14,7 @@
 | Robustness | done | [robustness](docs/robustness.md) |
 | Post-quantum hybrid | done | [post-quantum](docs/post-quantum.md) |
 | Resumption | done | [resumption](docs/resumption.md) |
-| Termination in front of a backend | planned | |
+| Termination in front of a backend | done | [termination](docs/termination.md) |
 | Performance numbers | planned | |
 
 ## Crypto lab
@@ -414,3 +414,27 @@ Checked:
 - findings: `s_server` serves one connection at a time and waits for the client's
   close_notify before the next, so a client that does not close hangs the second
   connection; a resumed handshake is faster in bytes and in CPU but not in round trips.
+
+## Termination in front of a backend
+
+Built:
+
+- `envelope proxy`: TLS 1.3 from the client, then plain HTTP or a second TLS
+  connection (our own client, checked against `-roots`) to the backend; `net/http`
+  does the HTTP and the reverse proxying.
+- Headers about the connection (`X-Forwarded-For`, `-Proto`, `-Host`, `X-Envelope-Tls`,
+  `X-Envelope-Sni`, the verified client certificate), and removal of every such header
+  a client sends, since a backend that trusts them would believe the client.
+- `-inspect` prints requests as the proxy sees them; `-waf` refuses five families of
+  attack signatures after decoding, which is only possible because TLS ended here.
+- `envelope backend`, a plain-HTTP server that prints what it receives;
+  `scripts/proxy.sh` puts a tap, the proxy and the backend in a row.
+
+Checked:
+
+- a tap on the client side saw ciphertext only; the proxy and the backend saw the
+  password; spoofed forwarding and identity headers never reached the backend;
+- 14 requests through the signatures, encodings included; limits, streaming, a dead
+  backend (502), an HTTPS backend trusted and not, client certificates also on a
+  resumed connection;
+- 12 planted bugs, all caught.
