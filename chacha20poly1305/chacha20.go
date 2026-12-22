@@ -40,31 +40,39 @@ func quarterRound(a, b, c, d uint32) (uint32, uint32, uint32, uint32) {
 	return a, b, c, d
 }
 
-// block computes one 64-byte keystream block: twenty rounds over the state
-// built from the key, the block counter and the nonce, added to the state
-// it started from.
-func block(out *[64]byte, key *[8]uint32, counter uint32, nonce *[3]uint32) {
-	in := [16]uint32{
-		sigma0, sigma1, sigma2, sigma3,
-		key[0], key[1], key[2], key[3],
-		key[4], key[5], key[6], key[7],
-		counter, nonce[0], nonce[1], nonce[2],
-	}
-	x := in
+// core runs twenty rounds over the state built from the key, the block counter
+// and the nonce, and adds the state it started from: the keystream block as 16
+// words. The state lives in local variables, so it stays in registers instead of
+// being read from and written back to an array on every quarter round.
+func core(out *[16]uint32, key *[8]uint32, counter uint32, nonce *[3]uint32) {
+	x0, x1, x2, x3 := uint32(sigma0), uint32(sigma1), uint32(sigma2), uint32(sigma3)
+	x4, x5, x6, x7 := key[0], key[1], key[2], key[3]
+	x8, x9, x10, x11 := key[4], key[5], key[6], key[7]
+	x12, x13, x14, x15 := counter, nonce[0], nonce[1], nonce[2]
 	for i := 0; i < 10; i++ {
 		// Column rounds.
-		x[0], x[4], x[8], x[12] = quarterRound(x[0], x[4], x[8], x[12])
-		x[1], x[5], x[9], x[13] = quarterRound(x[1], x[5], x[9], x[13])
-		x[2], x[6], x[10], x[14] = quarterRound(x[2], x[6], x[10], x[14])
-		x[3], x[7], x[11], x[15] = quarterRound(x[3], x[7], x[11], x[15])
+		x0, x4, x8, x12 = quarterRound(x0, x4, x8, x12)
+		x1, x5, x9, x13 = quarterRound(x1, x5, x9, x13)
+		x2, x6, x10, x14 = quarterRound(x2, x6, x10, x14)
+		x3, x7, x11, x15 = quarterRound(x3, x7, x11, x15)
 		// Diagonal rounds.
-		x[0], x[5], x[10], x[15] = quarterRound(x[0], x[5], x[10], x[15])
-		x[1], x[6], x[11], x[12] = quarterRound(x[1], x[6], x[11], x[12])
-		x[2], x[7], x[8], x[13] = quarterRound(x[2], x[7], x[8], x[13])
-		x[3], x[4], x[9], x[14] = quarterRound(x[3], x[4], x[9], x[14])
+		x0, x5, x10, x15 = quarterRound(x0, x5, x10, x15)
+		x1, x6, x11, x12 = quarterRound(x1, x6, x11, x12)
+		x2, x7, x8, x13 = quarterRound(x2, x7, x8, x13)
+		x3, x4, x9, x14 = quarterRound(x3, x4, x9, x14)
 	}
-	for i := range x {
-		binary.LittleEndian.PutUint32(out[4*i:], x[i]+in[i])
+	out[0], out[1], out[2], out[3] = x0+sigma0, x1+sigma1, x2+sigma2, x3+sigma3
+	out[4], out[5], out[6], out[7] = x4+key[0], x5+key[1], x6+key[2], x7+key[3]
+	out[8], out[9], out[10], out[11] = x8+key[4], x9+key[5], x10+key[6], x11+key[7]
+	out[12], out[13], out[14], out[15] = x12+counter, x13+nonce[0], x14+nonce[1], x15+nonce[2]
+}
+
+// block computes one 64-byte keystream block.
+func block(out *[64]byte, key *[8]uint32, counter uint32, nonce *[3]uint32) {
+	var w [16]uint32
+	core(&w, key, counter, nonce)
+	for i := range w {
+		binary.LittleEndian.PutUint32(out[4*i:], w[i])
 	}
 }
 
@@ -86,14 +94,21 @@ func loadNonce(nonce []byte) (n [3]uint32) {
 // slice) with the keystream that starts at the given block counter. The
 // counter is 32 bits, so a message of 2^32 blocks or more would repeat it.
 func xorKeyStream(dst, src []byte, key *[8]uint32, counter uint32, nonce *[3]uint32) {
-	var ks [64]byte
-	for len(src) > 0 {
+	var w [16]uint32
+	for len(src) >= 64 {
+		core(&w, key, counter, nonce)
+		d, s := dst[:64], src[:64]
+		for i := range w {
+			binary.LittleEndian.PutUint32(d[4*i:], binary.LittleEndian.Uint32(s[4*i:])^w[i])
+		}
+		dst, src = dst[64:], src[64:]
+		counter++
+	}
+	if len(src) > 0 {
+		var ks [64]byte
 		block(&ks, key, counter, nonce)
-		n := min(len(src), 64)
-		for i := 0; i < n; i++ {
+		for i := range src {
 			dst[i] = src[i] ^ ks[i]
 		}
-		dst, src = dst[n:], src[n:]
-		counter++
 	}
 }
