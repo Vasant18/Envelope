@@ -21,6 +21,8 @@ commands:
   ca -dir d                  make a test CA and a server certificate it signs
   serve -cert c -key k       a TLS 1.3 server speaking HTTP/1.1 (curl --cacert ca.pem https://localhost:17706/)
   get [-v] URL               fetch an https URL with our own TLS client, checking the chain by hand
+  proxy -cert c -key k -backend URL   terminate TLS in front of a plain-HTTP (or https) backend
+  backend                    a plain-HTTP server that prints what it receives, to sit behind proxy
   resume [-n 3] URL          connect several times with one session cache and show what resuming saves
   attack [name|all]          attacks on a live connection, and what stops each
 `
@@ -52,6 +54,10 @@ func main() {
 		err = runServe(os.Args[2:])
 	case "get":
 		err = runGet(os.Args[2:])
+	case "proxy":
+		err = runProxy(os.Args[2:])
+	case "backend":
+		err = runBackend(os.Args[2:])
 	case "resume":
 		err = runResume(os.Args[2:])
 	case "attack":
