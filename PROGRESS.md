@@ -15,7 +15,7 @@
 | Post-quantum hybrid | done | [post-quantum](docs/post-quantum.md) |
 | Resumption | done | [resumption](docs/resumption.md) |
 | Termination in front of a backend | done | [termination](docs/termination.md) |
-| Performance numbers | planned | |
+| Performance numbers | done | [performance](docs/performance.md) |
 
 ## Crypto lab
 
@@ -438,3 +438,35 @@ Checked:
   backend (502), an HTTPS backend trusted and not, client certificates also on a
   resumed connection;
 - 12 planted bugs, all caught.
+
+## Performance numbers
+
+Built:
+
+- benchmarks for full and resumed handshakes (each key kind, with and without the
+  hybrid) and for bulk data (each suite), against `crypto/tls` through the same
+  in-memory connection, with a CPU-time column; benchmarks for ChaCha20 and
+  Poly1305 on their own;
+- `internal/gotlsserver`, a `crypto/tls` server, and `scripts/bench.sh`, which loads
+  `envelope serve`, it and OpenSSL's `s_server` alike.
+
+Found and fixed, from profiles and `-gcflags=-m`:
+
+- the record layer allocated five times and copied the record four times for every
+  16 KiB: one buffer per record, sealed and opened in place, a reusable read buffer for
+  connections; the nonce and header scratch kept in the protector, because arrays passed
+  to an interface method escape; `errors.As` skipped when there is no error. AES-GCM
+  bulk goes from 2200 to 3400 MB/s on writes and from 2400 to 3500 on reads, level with
+  `crypto/tls`, with no allocation per record;
+- ChaCha20 with its state in registers (234 to 393 MB/s) and Poly1305 in 64-bit limbs
+  (967 to 1298 MB/s), the second checked against the old version on 300 000 messages.
+
+Measured:
+
+- handshakes are level with `crypto/tls` (546 against 555 µs for ECDSA with X25519),
+  and none of the cost is Envelope's own code: four X25519 multiplications and two
+  signature checks are 43 percent; the hybrid adds 240 µs; resuming saves 24 percent
+  of the CPU;
+- against real load, `envelope serve` and `crypto/tls` handle 5500 to 7200 new
+  handshakes a second and about 1900 MB/s over four connections; OpenSSL's `s_server`
+  serves one connection at a time.

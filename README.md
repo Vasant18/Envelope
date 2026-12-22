@@ -28,6 +28,8 @@ go run ./cmd/envelope resume https://www.cloudflare.com/   # session tickets: wh
 scripts/resume.sh                                     # resumption with our server, OpenSSL's, and real sites if asked
 go run ./cmd/envelope proxy -h                        # TLS terminated in front of a plain-HTTP backend
 scripts/proxy.sh                                      # a tap sees ciphertext; the proxy and the backend see the request
+go test ./tls13 -run xxx -bench . -cpu 1              # handshakes and bulk data against crypto/tls
+scripts/bench.sh                                      # our server, crypto/tls and OpenSSL under the same load
 go run ./cmd/envelope attack all                      # fourteen attacks on a live connection, and what stops each
 scripts/fuzz.sh                                       # every fuzz target in the module
 go run ./cmd/envelope decrypt -keylog testdata/decrypt/openssl41-aes128-gcm.keys \
