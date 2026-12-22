@@ -74,8 +74,9 @@ type Client struct {
 
 	// The session offered, if any, and the age reported with it; a retry offers
 	// it again with a new binder.
-	session *Session
-	pskAge  uint32
+	session      *Session
+	sessionChain []*x509.Certificate // its certificates, verified again for this connection
+	pskAge       uint32
 
 	// After a HelloRetryRequest: the first ClientHello and the request, as
 	// sent and received, which the transcript starts from, and the suite the
@@ -155,6 +156,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	// pre_shared_key extension must come last, since its binders cover
 	// everything before them.
 	var session *Session
+	var sessionChain []*x509.Certificate
 	var age uint32
 	now := time.Now()
 	if cfg.Now != nil {
@@ -164,8 +166,14 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		ch.Extensions = append(ch.Extensions, handshake.PSKModesExtension(pskDHEKE))
 		if cfg.ServerName != "" {
 			if sess := cfg.SessionCache.Get(cfg.ServerName); sess != nil && !sess.expired(now) && contains(suites, sess.Suite) {
-				session = sess
-				age = uint32(now.Sub(sess.Created)/time.Millisecond) + sess.AgeAdd
+				// The session's certificates are checked again against this
+				// config's roots and the time now: a cache shared with a client
+				// that did not verify, or kept past a certificate's life, must not
+				// make a connection to a server this config would not trust.
+				if chain, ok := sess.trusted(&cfg, now); ok {
+					session, sessionChain = sess, chain
+					age = uint32(now.Sub(sess.Created)/time.Millisecond) + sess.AgeAdd
+				}
 			}
 		}
 	}
@@ -181,7 +189,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{Hello: hello, suites: suites, sent: sent, finish: finish, raw: msg.Raw, log: cfg.KeyLog, session: session, pskAge: age}, nil
+	return &Client{Hello: hello, suites: suites, sent: sent, finish: finish, raw: msg.Raw, log: cfg.KeyLog, session: session, sessionChain: sessionChain, pskAge: age}, nil
 }
 
 // KeyExchange is what the client learns from a ServerHello it accepts.
@@ -418,7 +426,7 @@ func (c *Client) Retry(hrr *handshake.ServerHello) (*Client, error) {
 	}
 	return &Client{
 		Hello: hello, suites: c.suites, sent: sent, finish: finish, raw: msg.Raw, log: c.log,
-		session: session, pskAge: c.pskAge,
+		session: session, sessionChain: c.sessionChain, pskAge: c.pskAge,
 		retried: true, firstRaw: c.raw, hrrRaw: hrrMsg.Raw, hrrSuite: hrr.CipherSuite,
 	}, nil
 }

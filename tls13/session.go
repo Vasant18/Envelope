@@ -4,6 +4,8 @@ import (
 	"crypto/x509"
 	"sync"
 	"time"
+
+	"github.com/Vasant18/Envelope/certs"
 )
 
 // Session is what a client keeps of a connection to resume it: the ticket the
@@ -23,6 +25,24 @@ type Session struct {
 	// Certificate message.
 	PeerCertificates []*x509.Certificate
 	VerifiedChain    []*x509.Certificate
+}
+
+// trusted says whether the session's server is one this config would trust
+// now, and returns the verified path to report. A session from a connection
+// that did not verify the chain is not good for a client that does.
+func (s *Session) trusted(cfg *ClientConfig, now time.Time) ([]*x509.Certificate, bool) {
+	if cfg.InsecureSkipVerify {
+		return s.VerifiedChain, true
+	}
+	if len(s.PeerCertificates) == 0 {
+		return nil, false
+	}
+	ders := make([][]byte, len(s.PeerCertificates))
+	for i, c := range s.PeerCertificates {
+		ders[i] = c.Raw
+	}
+	chain, err := certs.VerifyChain(ders, certs.VerifyOptions{Roots: cfg.Roots, DNSName: cfg.ServerName, Now: now, Usage: x509.ExtKeyUsageServerAuth})
+	return chain, err == nil
 }
 
 // MaxTicketLifetime is the longest a ticket may be used, whatever its server

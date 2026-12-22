@@ -257,8 +257,9 @@ func selectALPN(server []string, offered [][]byte) (string, error) {
 
 // Resumption is a client's ticket that the server accepted.
 type Resumption struct {
-	Index int // which of the client's identities
-	state *sessionState
+	Index    int // which of the client's identities
+	state    *sessionState
+	verified []*x509.Certificate // the client certificates of the session, verified again
 }
 
 func (c *ServerConfig) now() time.Time {

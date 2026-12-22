@@ -116,17 +116,29 @@ is told only by the ServerHello having no `pre_shared_key`:
 One is an error: `pre_shared_key` with no `psk_key_exchange_modes` at all is refused
 with `missing_extension`, as the RFC says.
 
-## 6. What a resumed session does and does not check again
+## 6. What a resumed session checks again
 
-The certificate chain is **not** verified again. The session carries the chain that
-was verified in the full handshake, and the ticket is only good for its lifetime. A
-certificate revoked, or expired, in the hours since is not noticed until the ticket
-runs out. That is the trade, and why lifetimes are hours or a day, not the week the
-RFC allows.
+The handshake has no Certificate message, so the certificates come from the
+session, and both sides check them again, offline, before they rely on them:
 
-A client's identity is kept in the ticket. A server that asks for a client
-certificate and resumes a session reports the certificate of the first handshake;
-it does not ask again.
+- the **client** verifies the chain the session remembers against its own roots, the
+  server name and the time now, before it offers the ticket. A cache shared with a
+  client that did not verify (`-k`), a config with other roots, a name the
+  certificate does not cover, a certificate that has run out since: none of those
+  offers the ticket, and the handshake is a full one. Without this, a ticket from a
+  server nobody checked would carry a verifying client to the same server;
+- the **server** does the same with the client certificates in a ticket against its
+  current `ClientRoots`: a CA taken out of the list, or a certificate that has
+  expired, ends the session's standing and the client is asked for a certificate
+  again. A server that no longer asks for client certificates reports none.
+
+What is not re-checked is revocation: nothing here asks whether a certificate has
+been withdrawn since, so the ticket's lifetime (hours to a day, not the week the RFC
+allows) is the bound.
+
+A client's identity is kept in the ticket: a server that asks for a client
+certificate and resumes a session reports the certificate of the first handshake
+and does not ask again.
 
 There is no 0-RTT data in this code. Sending application data with the first flight
 is faster still, but it can be replayed by anyone who records it, and making that

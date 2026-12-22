@@ -3,10 +3,12 @@ package tls13
 import (
 	"bytes"
 	"crypto/hmac"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 
+	"github.com/Vasant18/Envelope/certs"
 	"github.com/Vasant18/Envelope/handshake"
 	"github.com/Vasant18/Envelope/keysched"
 	"github.com/Vasant18/Envelope/record"
@@ -285,6 +287,7 @@ func tryResume(cfg *ServerConfig, ch *handshake.ClientHello, raw []byte, prefix 
 	}
 	now := cfg.now()
 	for i, id := range ch.PSKIdentities {
+		var verified []*x509.Certificate
 		state, ok := cfg.openTicket(id.Identity)
 		if !ok {
 			continue
@@ -296,6 +299,7 @@ func tryResume(cfg *ServerConfig, ch *handshake.ClientHello, raw []byte, prefix 
 		case !known || !contains(ch.CipherSuites, state.Suite) || !contains(cfg.CipherSuites, state.Suite):
 		case state.ServerName != ch.ServerName || state.ALPN != neg.ALPN:
 		case cfg.ClientAuth == RequireClientCert && len(state.PeerCerts) == 0:
+		case cfg.ClientAuth != NoClientCert && len(state.PeerCerts) > 0 && !cfg.trustsClient(state, &verified):
 		case prefix != nil && prefix.Size() != suite.HashLen():
 		default:
 			bk, err := keysched.BinderKey(suite, state.PSK)
@@ -316,7 +320,10 @@ func tryResume(cfg *ServerConfig, ch *handshake.ClientHello, raw []byte, prefix 
 			if !hmac.Equal(want, ch.PSKBinders[i]) {
 				return nil, &record.Error{Alert: record.DecryptError, Reason: "the PSK binder does not match"}
 			}
-			return &Resumption{Index: i, state: state}, nil
+			if cfg.ClientAuth == NoClientCert {
+				state.PeerCerts = nil // not asked for now, so not vouched for
+			}
+			return &Resumption{Index: i, state: state, verified: verified}, nil
 		}
 	}
 	return nil, nil
@@ -325,3 +332,12 @@ func tryResume(cfg *ServerConfig, ch *handshake.ClientHello, raw []byte, prefix 
 // pskDHEKE is the PSK key exchange mode that mixes a fresh (EC)DHE secret into
 // a resumed handshake; it is the only one this code does.
 const pskDHEKE = 1
+
+// trustsClient checks the certificates a session remembers against the CAs
+// the server trusts now, at the time now: a CA taken out of ClientRoots, or a
+// certificate that has since expired, no longer carries a session.
+func (c *ServerConfig) trustsClient(state *sessionState, verified *[]*x509.Certificate) bool {
+	chain, err := certs.VerifyChain(state.PeerCerts, certs.VerifyOptions{Roots: c.ClientRoots, Now: c.now(), Usage: x509.ExtKeyUsageClientAuth})
+	*verified = chain
+	return err == nil
+}

@@ -229,8 +229,8 @@ func TestResumptionRemembersTheClientCertificate(t *testing.T) {
 		t.Fatalf("resumed: %v %v %v", states[0].Resumed, states[1].Resumed, states[2].Resumed)
 	}
 	for i, ss := range states {
-		if len(ss.PeerCertificates) != 1 || !bytes.Equal(ss.PeerCertificates[0].Raw, cid.Chain[0]) {
-			t.Errorf("connection %d: peer certificates %v", i+1, ss.PeerCertificates)
+		if len(ss.PeerCertificates) != 1 || !bytes.Equal(ss.PeerCertificates[0].Raw, cid.Chain[0]) || len(ss.VerifiedChain) < 2 {
+			t.Errorf("connection %d: peer certificates %v, verified chain of %d", i+1, ss.PeerCertificates, len(ss.VerifiedChain))
 		}
 	}
 }
@@ -356,12 +356,25 @@ func TestEachReasonNotToResume(t *testing.T) {
 		if res, err := tryResume(cfg, ch, raw, nil, &Negotiated{}); err != nil || res != nil {
 			t.Fatalf("%v %v", res, err)
 		}
+		cca, _ := clientPKI(t)
+		cid := clientCert(t, cca, certs.ECDSAP256, time.Unix(1_800_000_000, 0).Add(-time.Minute), time.Hour, x509.ExtKeyUsageClientAuth)
 		st := goodState()
-		st.PeerCerts = [][]byte{{1}}
+		st.PeerCerts = cid.Chain
 		cfg, ch, raw = resumeFixture(t, nil, st, nil)
-		cfg.ClientAuth = RequireClientCert
-		if res, err := tryResume(cfg, ch, raw, nil, &Negotiated{}); err != nil || res == nil {
+		cfg.ClientAuth, cfg.ClientRoots = RequireClientCert, []*x509.Certificate{cca.Cert}
+		if res, err := tryResume(cfg, ch, raw, nil, &Negotiated{}); err != nil || res == nil || len(res.verified) < 2 {
 			t.Fatalf("with a certificate: %v %v", res, err)
+		}
+		// The CA is no longer trusted, or the certificate has run out.
+		other, _ := clientPKI(t)
+		cfg.ClientRoots = []*x509.Certificate{other.Cert}
+		if res, err := tryResume(cfg, ch, raw, nil, &Negotiated{}); err != nil || res != nil {
+			t.Errorf("a client certificate of a CA no longer trusted: %v %v", res, err)
+		}
+		cfg.ClientRoots = []*x509.Certificate{cca.Cert}
+		cfg.Now = func() time.Time { return time.Unix(1_800_000_100, 0).Add(3 * time.Hour) }
+		if res, err := tryResume(cfg, ch, raw, nil, &Negotiated{}); err != nil || res != nil {
+			t.Errorf("an expired client certificate: %v %v", res, err)
 		}
 	})
 	t.Run("after a retry, the hash is not the PSK's", func(t *testing.T) {
@@ -373,31 +386,75 @@ func TestEachReasonNotToResume(t *testing.T) {
 	})
 }
 
-// The client offers a session only while it is good, and the server's choice of
-// anything but the one identity it offered is refused.
+// The client offers a session only while it is good, and only to a config that
+// would trust the server it came from now: a cache shared with a client that did
+// not verify must not carry its sessions to one that does.
 func TestClientOffersOnlyAGoodSession(t *testing.T) {
-	now := time.Unix(1_800_000_000, 0)
-	suite := TLSAES128GCMSHA256
-	offer := func(s *Session) bool {
-		c, err := NewClient(ClientConfig{ServerName: "a.test", SessionCache: &fixedCache{s: s}, Now: func() time.Time { return now }})
+	scfg, ccfg, cache := resumptionConfigs(t)
+
+	// A session from a server nobody here trusts, got by a client that does not verify.
+	rogue, err := certs.NewCA("rogue CA", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rogueID, err := rogue.IssueServer([]string{"localhost"}, certs.ECDSAP256, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rogueServer := &ServerConfig{Identity: rogueID, SessionTickets: true, TicketKeys: []TicketKey{mustTicketKey(t)}}
+	insecure := *ccfg
+	insecure.Roots, insecure.InsecureSkipVerify = nil, true
+	connect(t, rogueServer, &insecure)
+	unverified := cache.Get("localhost")
+	if unverified == nil || len(unverified.VerifiedChain) != 0 {
+		t.Fatalf("a session from an unverified connection: %+v", unverified)
+	}
+
+	connect(t, scfg, ccfg)
+	good := cache.Get("localhost")
+	if good == nil || len(good.VerifiedChain) == 0 {
+		t.Fatalf("a session from a verified connection: %+v", good)
+	}
+	good.Lifetime = MaxTicketLifetime
+
+	now := good.Created
+	offered := func(cfg ClientConfig, s *Session, at time.Time) bool {
+		cfg.SessionCache, cfg.Now = &fixedCache{s: s}, func() time.Time { return at }
+		c, err := NewClient(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return c.Hello.Has(handshake.ExtPreSharedKey)
 	}
-	good := &Session{ServerName: "a.test", Suite: suite, PSK: make([]byte, 32), Ticket: []byte("t"), Created: now.Add(-time.Minute), Lifetime: time.Hour}
-	if !offer(good) {
+	if !offered(*ccfg, good, now) {
 		t.Error("a good session was not offered")
 	}
-	old := *good
-	old.Created = now.Add(-2 * time.Hour)
-	if offer(&old) {
+	if offered(*ccfg, unverified, now) {
+		t.Error("a session from a server that was never verified was offered to a client that verifies")
+	}
+	if !offered(insecure, unverified, now) || !offered(insecure, good, now) {
+		t.Error("a client that does not verify should offer any session")
+	}
+	elsewhere := *ccfg
+	elsewhere.Roots = []*x509.Certificate{rogue.Cert}
+	if offered(elsewhere, good, now) {
+		t.Error("a session was offered to a config whose roots do not vouch for its server")
+	}
+	renamed := *ccfg
+	renamed.ServerName = "other.test"
+	if offered(renamed, good, now) {
+		t.Error("a session was offered for a name its certificate does not cover")
+	}
+	if offered(*ccfg, good, now.Add(3*24*time.Hour)) {
+		t.Error("a session was offered after its server's certificate had run out")
+	}
+	if offered(*ccfg, good, now.Add(8*24*time.Hour)) {
 		t.Error("an expired session was offered")
 	}
-	other := *good
-	other.Suite = TLSCHACHA20POLY1305SHA256
-	c, _ := NewClient(ClientConfig{ServerName: "a.test", CipherSuites: []uint16{suite}, SessionCache: &fixedCache{s: &other}, Now: func() time.Time { return now }})
-	if c.Hello.Has(handshake.ExtPreSharedKey) {
+	good.Suite = TLSCHACHA20POLY1305SHA256
+	only := *ccfg
+	only.CipherSuites = []uint16{TLSAES128GCMSHA256}
+	if offered(only, good, now) {
 		t.Error("a session for a suite the hello does not offer was offered")
 	}
 }
@@ -428,7 +485,7 @@ func TestClientRefusesAnotherSelectedIdentity(t *testing.T) {
 func TestRetryDropsATicketOfAnotherHash(t *testing.T) {
 	cache := NewSessionCache()
 	cache.Put("a.test", &Session{ServerName: "a.test", Suite: TLSAES128GCMSHA256, PSK: make([]byte, 32), Ticket: []byte("t"), Created: time.Now(), Lifetime: time.Hour})
-	c, err := NewClient(ClientConfig{ServerName: "a.test", SessionCache: cache, Groups: []uint16{handshake.GroupX25519, handshake.GroupSecp256r1}, Shares: 1})
+	c, err := NewClient(ClientConfig{ServerName: "a.test", InsecureSkipVerify: true, SessionCache: cache, Groups: []uint16{handshake.GroupX25519, handshake.GroupSecp256r1}, Shares: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -511,4 +568,35 @@ func TestNoTicketForAnOversizedPeerChain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// A server that no longer trusts the CA of a client certificate, or no longer
+// asks for one, does not carry the old session over as if nothing had changed.
+func TestResumptionAfterTheServersClientPolicyChanges(t *testing.T) {
+	scfg, ccfg, _ := resumptionConfigs(t)
+	cca, _ := clientPKI(t)
+	cid := clientCert(t, cca, certs.ECDSAP256, time.Now(), time.Hour, x509.ExtKeyUsageClientAuth)
+	scfg.ClientAuth, scfg.ClientRoots = RequireClientCert, []*x509.Certificate{cca.Cert}
+	ccfg.Identity = cid
+	connect(t, scfg, ccfg)
+
+	t.Run("the CA is no longer trusted", func(t *testing.T) {
+		connect(t, scfg, ccfg)
+		other, _ := clientPKI(t)
+		changed := *scfg
+		changed.ClientRoots = []*x509.Certificate{other.Cert}
+		_, _, _, serr := tcpPair(t, &changed, ccfg)
+		if serr == nil {
+			t.Fatal("a certificate from a CA that is no longer trusted was accepted")
+		}
+	})
+	t.Run("client certificates are no longer asked for", func(t *testing.T) {
+		connect(t, scfg, ccfg)
+		changed := *scfg
+		changed.ClientAuth, changed.ClientRoots = NoClientCert, nil
+		cs, ss, _, _ := connect(t, &changed, ccfg)
+		if !cs.Resumed || !ss.Resumed || len(ss.PeerCertificates) != 0 {
+			t.Errorf("resumed %v/%v, %d peer certificates", cs.Resumed, ss.Resumed, len(ss.PeerCertificates))
+		}
+	})
 }

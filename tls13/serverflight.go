@@ -244,6 +244,7 @@ func (c *Conn) serverHandshake() error {
 				state.PeerCertificates = append(state.PeerCertificates, cert)
 			}
 		}
+		state.VerifiedChain = hs.Resumption.verified
 		peerDER = hs.Resumption.state.PeerCerts
 	}
 	for _, cert := range peer {

@@ -168,7 +168,7 @@ func (c *Conn) clientHandshake() error {
 	var peer, verified []*x509.Certificate
 	var scheme uint16
 	if kx.Resumed {
-		peer, verified = cl.session.PeerCertificates, cl.session.VerifiedChain
+		peer, verified = cl.session.PeerCertificates, cl.sessionChain
 	} else {
 		// An optional CertificateRequest, then the Certificate.
 		if m, err = next(); err != nil {
