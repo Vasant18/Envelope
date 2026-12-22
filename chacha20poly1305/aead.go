@@ -43,7 +43,8 @@ func (a *aead) tag(nonce *[3]uint32, aad, ciphertext []byte) [16]byte {
 	var polyKey [32]byte
 	copy(polyKey[:], block0[:32])
 
-	p := newPoly1305(&polyKey)
+	var p poly1305
+	p.init(&polyKey)
 	var zeros [16]byte
 	p.Write(aad)
 	p.Write(zeros[:(16-len(aad)%16)%16])
