@@ -68,9 +68,11 @@ func doResume(w io.Writer, rawURL string, n int, o getOptions) error {
 	return nil
 }
 
+// bareName drops the code in parentheses that the name tables add.
+func bareName(s string) string { return strings.TrimSpace(strings.SplitN(s, " (", 2)[0]) }
+
 func shortSuite(st tls13.ConnectionState) string {
-	bare := func(s string) string { return strings.TrimSpace(strings.SplitN(s, " (", 2)[0]) }
-	return strings.TrimPrefix(bare(handshake.CipherSuiteName(st.CipherSuite)), "TLS_") + " / " + bare(handshake.GroupName(st.Group))
+	return strings.TrimPrefix(bareName(handshake.CipherSuiteName(st.CipherSuite)), "TLS_") + " / " + bareName(handshake.GroupName(st.Group))
 }
 
 type cost struct {

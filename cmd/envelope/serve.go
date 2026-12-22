@@ -161,6 +161,11 @@ func parseGroups(list string) ([]uint16, error) {
 // went, and hands the successful ones to an HTTP server. It returns when the
 // listener is closed.
 func serveTLS(ln net.Listener, cfg *tls13.ServerConfig, log io.Writer, handshakeTimeout time.Duration) error {
+	return serveTLSWith(ln, cfg, handler(), log, handshakeTimeout)
+}
+
+// serveTLSWith is serveTLS with the handler of the caller's choosing.
+func serveTLSWith(ln net.Listener, cfg *tls13.ServerConfig, h http.Handler, log io.Writer, handshakeTimeout time.Duration) error {
 	var logMu sync.Mutex
 	logf := func(format string, args ...any) {
 		logMu.Lock()
@@ -170,7 +175,7 @@ func serveTLS(ln net.Listener, cfg *tls13.ServerConfig, log io.Writer, handshake
 
 	ready := &connListener{conns: make(chan net.Conn), done: make(chan struct{}), addr: ln.Addr()}
 	srv := &http.Server{
-		Handler:           handler(),
+		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, connKey{}, c)

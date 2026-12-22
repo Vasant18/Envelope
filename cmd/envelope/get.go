@@ -118,35 +118,14 @@ func doGet(stdout, stderr io.Writer, rawURL string, o getOptions) error {
 	var mu sync.Mutex
 	var seen []tls13.ConnectionState
 	transport := &http.Transport{
-		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, _, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			var d net.Dialer
-			raw, err := d.DialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			cfg := base
-			cfg.ServerName = host
-			c := tls13.ClientConn(raw, &cfg)
-			if dl, ok := ctx.Deadline(); ok {
-				raw.SetDeadline(dl)
-			}
-			if err := c.Handshake(); err != nil {
-				raw.Close()
-				return nil, err
-			}
-			raw.SetDeadline(time.Time{})
+		DialTLSContext: ourTLSDialer(base, func(st tls13.ConnectionState) {
 			mu.Lock()
-			seen = append(seen, c.ConnectionState())
+			seen = append(seen, st)
 			mu.Unlock()
 			if o.onConn != nil {
-				o.onConn(c.ConnectionState())
+				o.onConn(st)
 			}
-			return c, nil
-		},
+		}),
 		// The only connections this client makes are TLS ones: a plain
 		// connection, which a redirect to http:// would need, is refused.
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -212,6 +191,37 @@ func doGet(stdout, stderr io.Writer, rawURL string, o getOptions) error {
 		return err
 	}
 	return nil
+}
+
+// ourTLSDialer dials with this project's TLS client: the server name is the
+// host of the address, and onConn is told of each connection made.
+func ourTLSDialer(base tls13.ClientConfig, onConn func(tls13.ConnectionState)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		var d net.Dialer
+		raw, err := d.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		cfg := base
+		cfg.ServerName = host
+		c := tls13.ClientConn(raw, &cfg)
+		if dl, ok := ctx.Deadline(); ok {
+			raw.SetDeadline(dl)
+		}
+		if err := c.Handshake(); err != nil {
+			raw.Close()
+			return nil, err
+		}
+		raw.SetDeadline(time.Time{})
+		if onConn != nil {
+			onConn(c.ConnectionState())
+		}
+		return c, nil
+	}
 }
 
 func describeConnection(w io.Writer, st tls13.ConnectionState, unverified bool) {
