@@ -1,69 +1,60 @@
 # Envelope
 
-TLS 1.3 written from the RFC in Go, one part at a time, to learn what
-every byte of a handshake does. The protocol is hand-written; AES-GCM and the
-curves come from Go's standard library, and ChaCha20-Poly1305, which the
-standard library lacks, is written here. No third-party modules.
+TLS 1.3 written from RFC 8446 in Go: client, server, record layer and key
+schedule by hand. AES-GCM and the curves come from Go's standard library;
+ChaCha20-Poly1305, which it lacks, is written here. No third-party modules.
 
-![Envelope's architecture](docs/diagrams/envelope-architecture.svg)
+![A full TLS 1.3 handshake, as Envelope runs it](docs/diagrams/handshake.svg)
 
-## What it does
+## Against the RFC
 
-- **A client and a server**, both ways round with Go's `crypto/tls`, OpenSSL
-  and curl: all three cipher suites, X25519, P-256 and the post-quantum hybrid
-  X25519MLKEM768, ECDSA, Ed25519 and RSA-PSS certificates, HelloRetryRequest,
-  mutual TLS, session tickets and resumption, KeyUpdate.
-- **Checked against what is outside it.** The key schedule reproduces RFC 8448's
-  handshake byte for byte, Wireshark decrypts Envelope's traffic with the key
-  log it writes, and every parser is fuzzed.
-- **Tools to watch TLS**: decode any client's ClientHello, print the records of a
-  real conversation, decrypt one from its key log, terminate TLS in front of a
-  plain-HTTP backend, and run fourteen attacks on a live connection to see what
-  stops each.
-- **Measured** against `crypto/tls` and OpenSSL under the same load.
-
-| | |
+| RFC 8446 | In Envelope |
 |---|---|
-| [The packages, and what uses what](docs/diagrams/components.svg) | ![](docs/diagrams/components.svg) |
-| [A full TLS 1.3 handshake, as Envelope runs it](docs/diagrams/handshake.svg) | ![](docs/diagrams/handshake.svg) |
-| [The key schedule](docs/diagrams/key-schedule.svg) | ![](docs/diagrams/key-schedule.svg) |
+| §4.1 ClientHello, ServerHello, HelloRetryRequest | yes |
+| §4.2.7–8 groups and key shares | X25519, P-256, and the post-quantum hybrid X25519MLKEM768 |
+| §4.4 Certificate, CertificateVerify, Finished | ECDSA, Ed25519 and RSA-PSS, chains checked by hand |
+| §4.3.2 CertificateRequest | mutual TLS, both sides |
+| §4.6.1, §4.2.11 session tickets, PSK resumption | yes, `psk_dhe_ke` only |
+| §4.2.10 0-RTT early data | no, by choice: written up, with its replay problem |
+| §4.6.3 KeyUpdate | yes |
+| §5 record layer, all three suites | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 |
+| §7 key schedule | reproduces RFC 8448's trace byte for byte |
+| Appendix D, middlebox compatibility | dummy change_cipher_spec, within limits |
+| TLS 1.2 and older | no: TLS 1.3 only; a downgrade is detected |
 
-The PlantUML sources and the Excalidraw file are beside the renders in
-[docs/diagrams](docs/diagrams).
+## Checked against real peers
 
-## Reading on
+Envelope talks both ways round with Go's `crypto/tls`, OpenSSL and curl, and
+Wireshark decrypts its traffic from the key log it writes.
 
-- [DESIGN.md](DESIGN.md): scope, what is hand-written, how it is checked, the parts
-- [PROGRESS.md](PROGRESS.md): where each part stands
-- [RUNNING.md](RUNNING.md): commands and ports
-- [docs/](docs/): one note per part
-
-## Trying it
-
-```
-go test ./...
-go run ./cmd/envelope lab          # Diffie-Hellman, man-in-the-middle, AES-GCM
-scripts/tap.sh                     # print the TLS records of real OpenSSL and curl
-go run ./cmd/envelope sniff -listen 127.0.0.1:17703   # decode any client's ClientHello
-go run ./cmd/envelope keyx                            # a key exchange, both ends shown
-scripts/keyx.sh                                       # real OpenSSL and curl against our ServerHello
-go run ./cmd/envelope schedule                        # RFC 8448's key schedule, every value checked
-go run ./cmd/envelope ca -dir certs                   # a test CA and a server certificate
+```sh
+go run ./cmd/envelope ca -dir certs
 go run ./cmd/envelope serve -cert certs/server.pem -key certs/server.key
-curl --cacert certs/ca.pem https://localhost:17706/   # a page from our own TLS server
-scripts/serve.sh                                      # curl and OpenSSL against it, key logs compared
-go run ./cmd/envelope get -v https://example.com/     # our own TLS client, chain checked by hand, post-quantum key exchange
-scripts/get.sh                                        # the client against our server and OpenSSL's
-go run ./cmd/envelope resume https://www.cloudflare.com/   # session tickets: what a resumed handshake saves
-scripts/resume.sh                                     # resumption with our server, OpenSSL's, and real sites if asked
-go run ./cmd/envelope proxy -h                        # TLS terminated in front of a plain-HTTP backend
-scripts/proxy.sh                                      # a tap sees ciphertext; the proxy and the backend see the request
-go test ./tls13 -run xxx -bench . -cpu 1              # handshakes and bulk data against crypto/tls
-scripts/bench.sh                                      # our server, crypto/tls and OpenSSL under the same load
-go run ./cmd/envelope attack all                      # fourteen attacks on a live connection, and what stops each
-scripts/fuzz.sh                                       # every fuzz target in the module
-go run ./cmd/envelope decrypt -keylog testdata/decrypt/openssl41-aes128-gcm.keys \
-    testdata/decrypt/openssl41-aes128-gcm-client.bin testdata/decrypt/openssl41-aes128-gcm-server.bin
+curl --cacert certs/ca.pem https://localhost:17706/        # a page over Envelope's TLS
+go run ./cmd/envelope get -v https://example.com/          # Envelope as the client, post-quantum key exchange
+go run ./cmd/envelope attack all                           # fourteen attacks on a live connection
 ```
 
-MIT licensed, see [LICENSE](LICENSE).
+The attacks flip bits, replay, reorder, drop and truncate records, strip a cipher
+suite from the ClientHello, downgrade to 1.2, present a stolen certificate and
+skip handshake messages; each is stopped, with the alert that stops it
+([docs/attacks.md](docs/attacks.md)).
+
+## Speed
+
+Same machine, same load ([docs/performance.md](docs/performance.md)):
+
+| | Envelope | crypto/tls |
+|---|---|---|
+| handshake, ECDSA P-256 + X25519 | 546 µs | 555 µs |
+| handshake, with X25519MLKEM768 | 789 µs | 791 µs |
+| resumed handshake | 415 µs | 421 µs |
+| bulk write, AES-128-GCM | 3380 MB/s | 3385 MB/s |
+
+## Not production
+
+ChaCha20-Poly1305 here is written without secret-dependent branches and checked
+against RFC 8439 and OpenSSL, but it is not audited. Envelope is for reading
+TLS, not for guarding traffic.
+
+[DESIGN.md](DESIGN.md) · [one note per topic in docs/](docs) · [RUNNING.md](RUNNING.md) · [Diagrams](docs/diagrams) · MIT
