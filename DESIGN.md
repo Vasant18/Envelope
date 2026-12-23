@@ -40,10 +40,9 @@ No third-party modules. `go.mod` stays empty of requirements.
 In:
 
 - TLS 1.3 (RFC 8446), client and server.
-- Cipher suite `TLS_AES_128_GCM_SHA256` (the one every TLS 1.3 stack must
-  have); `TLS_AES_256_GCM_SHA384` and `TLS_CHACHA20_POLY1305_SHA256` later,
-  once the key schedule is generic over the hash.
-- Key exchange X25519, then P-256, then the hybrid X25519MLKEM768.
+- All three cipher suites: `TLS_AES_128_GCM_SHA256` (the one every TLS 1.3
+  stack must have), `TLS_AES_256_GCM_SHA384` and `TLS_CHACHA20_POLY1305_SHA256`.
+- Key exchange X25519, P-256 and the hybrid X25519MLKEM768.
 - Server signatures with ECDSA, Ed25519 and RSA-PSS keys; verification of
   the same (real sites use all three).
 - Mutual TLS (client certificates).

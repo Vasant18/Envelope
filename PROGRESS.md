@@ -31,7 +31,7 @@ Built `lab/`:
 - `envelope lab [dh|brute|mitm|aead]` prints the walkthrough with live
   values.
 
-Checked: the chat's worked example (A = 8, B = 19, S = 2); the group 14
+Checked: a worked example by hand (A = 8, B = 19, S = 2); the group 14
 constant is a safe prime; 2048-bit and X25519 agreement; every one of 368
 flipped bits refused; nonce reuse recovers the second plaintext.
 
