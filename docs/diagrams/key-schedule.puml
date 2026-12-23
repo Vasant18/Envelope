@@ -1,0 +1,29 @@
+@startuml key-schedule
+title The key schedule (RFC 8446, section 7.1)
+skinparam shadowing false
+skinparam defaultFontName Helvetica
+start
+:PSK, or zeros;
+:Early Secret = HKDF-Extract(0, PSK);
+note right: binder_key, for resumption
+:Derive-Secret(., "derived", "");
+:(EC)DHE shared secret, from the key shares;
+:Handshake Secret = HKDF-Extract(derived, (EC)DHE);
+fork
+  :c hs traffic = Derive-Secret(., "c hs traffic", ClientHello..ServerHello);
+fork again
+  :s hs traffic = Derive-Secret(., "s hs traffic", ClientHello..ServerHello);
+end fork
+:Derive-Secret(., "derived", "");
+:Master Secret = HKDF-Extract(derived, 0);
+fork
+  :c ap traffic = Derive-Secret(., "c ap traffic", ..server Finished);
+fork again
+  :s ap traffic = Derive-Secret(., "s ap traffic", ..server Finished);
+fork again
+  :res master = Derive-Secret(., "res master", ..client Finished);
+end fork
+:each traffic secret: key and iv by HKDF-Expand-Label;
+note right: every value logged for Wireshark,\nchecked against RFC 8448
+stop
+@enduml

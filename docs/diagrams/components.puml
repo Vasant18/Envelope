@@ -1,0 +1,33 @@
+@startuml components
+title Envelope: the packages, and what uses what
+skinparam componentStyle rectangle
+skinparam shadowing false
+skinparam defaultFontName Helvetica
+skinparam packageStyle rectangle
+
+component "cmd/envelope" as cli
+component "attack\na tampering relay" as attack
+component "tls13" as tls13
+component "handshake" as hs
+component "keysched" as ks
+component "record" as rec
+component "aead" as aead
+component "chacha20poly1305" as cc
+component "certs" as certs
+component "lab\nlearning only" as lab
+component "crypto/* (stdlib)" as std
+
+cli --> tls13
+cli --> attack
+cli --> lab
+attack --> tls13
+tls13 --> hs
+tls13 --> ks
+tls13 --> rec
+tls13 --> certs
+rec --> aead
+aead --> cc
+aead --> std
+ks --> std
+certs --> std
+@enduml

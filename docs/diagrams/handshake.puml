@@ -1,0 +1,27 @@
+@startuml handshake
+title A full TLS 1.3 handshake, as Envelope runs it
+skinparam shadowing false
+skinparam defaultFontName Helvetica
+participant "Client" as C
+participant "Server" as S
+
+C -> S : ClientHello: random, suites, key_share\n(X25519MLKEM768 and X25519), signature schemes, SNI
+alt no share the server takes
+  S --> C : HelloRetryRequest: the group it wants, a cookie
+  C -> S : ClientHello again, one share for that group
+end
+S --> C : ServerHello: its share, the suite
+note over C, S : both derive the handshake traffic secrets\nfrom the shared secret and the transcript
+S --> C : EncryptedExtensions (ALPN)
+S --> C : CertificateRequest, if it wants mutual TLS
+S --> C : Certificate: the chain
+S --> C : CertificateVerify: a signature over the transcript
+S --> C : Finished: an HMAC over the transcript
+C -> C : check the chain by hand (names, dates,\nusage, signatures) and the signature
+C -> S : Certificate and CertificateVerify, if asked
+C -> S : Finished
+note over C, S : both switch to the application traffic secrets
+S --> C : NewSessionTicket, for resumption
+C <-> S : application data; KeyUpdate, past a record limit
+C -> S : close_notify
+@enduml
